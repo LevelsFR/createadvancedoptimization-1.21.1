@@ -31,7 +31,8 @@ The final v1.7 JAR has SHA-256 `b06523ae3f565776e95ad60dd33d513bcad34200158ed72d
 | Source version | `1.7` |
 | Minecraft baseline | `1.21.1` |
 | JDK | `21` |
-| Active branch | `master` |
+| Prepared release branch | `levelsfr/release-v1.7` |
+| Stable target branch | `master` |
 
 | Loader | Dependency | Declared constraint | Requirement |
 | --- | --- | --- | --- |
