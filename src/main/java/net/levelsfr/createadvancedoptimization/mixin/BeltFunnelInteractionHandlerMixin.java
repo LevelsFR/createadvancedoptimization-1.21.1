@@ -1,5 +1,7 @@
 package net.levelsfr.createadvancedoptimization.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.simibubi.create.content.kinetics.belt.transport.BeltFunnelInteractionHandler;
 import com.simibubi.create.content.kinetics.belt.transport.BeltInventory;
 import com.simibubi.create.content.kinetics.belt.transport.TransportedItemStack;
@@ -18,7 +20,6 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
@@ -27,21 +28,13 @@ import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
 @Mixin(BeltFunnelInteractionHandler.class)
 public abstract class BeltFunnelInteractionHandlerMixin {
 
-    @Unique
-    private static long cao$startedAt;
-
-    @Inject(method = "checkForFunnels", at = @At("HEAD"))
-    private static void cao$profileStart(BeltInventory inventory, TransportedItemStack transported, float nextOffset, CallbackInfoReturnable<Boolean> cir) {
-        if (CreateProfilerManager.isProfilingEnabled()) {
-            cao$startedAt = CreateProfilerManager.begin(ProfiledSection.BELT_FUNNEL_CHECK);
-        }
-    }
-
-    @Inject(method = "checkForFunnels", at = @At("RETURN"))
-    private static void cao$profileEnd(BeltInventory inventory, TransportedItemStack transported, float nextOffset, CallbackInfoReturnable<Boolean> cir) {
-        if (cao$startedAt != 0L) {
-            CreateProfilerManager.end(ProfiledSection.BELT_FUNNEL_CHECK, cao$startedAt);
-            cao$startedAt = 0L;
+    @WrapMethod(method = "checkForFunnels")
+    private static boolean cao$profile(BeltInventory inventory, TransportedItemStack transported, float nextOffset, Operation<Boolean> original) {
+        int scope = CreateProfilerManager.begin(ProfiledSection.BELT_FUNNEL_CHECK);
+        try {
+            return original.call(inventory, transported, nextOffset);
+        } finally {
+            CreateProfilerManager.end(ProfiledSection.BELT_FUNNEL_CHECK, scope);
         }
     }
 
@@ -75,7 +68,7 @@ public abstract class BeltFunnelInteractionHandlerMixin {
         int amount,
         ItemHelper.ExtractionCountMode mode
     ) {
-        if (!CAOServerConfig.GENERAL_ENABLED.get() || !CAOServerConfig.BELT_FUNNEL_FAST_REJECT_ENABLED.get()) {
+        if (!CAOServerConfig.beltFunnelFastRejectEnabled()) {
             return;
         }
 

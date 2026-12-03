@@ -18,7 +18,21 @@ sourceSets.main.resources {
     exclude("src/generated/**/.cache")
 }
 
+sourceSets {
+    gameTest {
+        compileClasspath += main.output
+    }
+}
+
 repositories {
+    mavenCentral()
+    maven {
+        name = 'Create'
+        url = 'https://maven.createmod.net'
+        content {
+            includeModule 'net.createmod.ponder', 'ponder-neoforge'
+        }
+    }
     maven {
         name = 'Modrinth'
         url = 'https://api.modrinth.com/maven'
@@ -36,52 +50,171 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 
 neoForge {
     version = project.neo_version
+    addModdingDependenciesTo sourceSets.gameTest
 
     parchment {
         mappingsVersion = project.parchment_mappings_version
         minecraftVersion = project.parchment_minecraft_version
     }
 
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+        cao_gametest {
+            sourceSet(sourceSets.gameTest)
+        }
+    }
+
     runs {
         client {
             client()
+            loadedMods = [mods[mod_id]]
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
         }
 
         server {
             server()
+            loadedMods = [mods[mod_id]]
             programArgument '--nogui'
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
         }
 
         gameTestServer {
             type = "gameTestServer"
-            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+            gameDirectory = project.file('build/game-test-server')
+            sourceSet = sourceSets.gameTest
+            loadedMods = [mods[mod_id], mods.cao_gametest]
+            systemProperty 'neoforge.enabledGameTestNamespaces', 'cao_gametest,cao_parity'
+            systemProperty 'cao.validation.expectedVersion', project.mod_version
+        }
+
+        validationServer { type = 'gameTestServer' }
+        validationDedicatedServer {
+            server()
+            programArgument '--nogui'
+            systemProperty 'neoforge.enableGameTest', 'true'
+            systemProperty 'cao.validation.dedicated', 'true'
+        }
+
+        qaNativeServer {
+            server()
+            programArgument '--nogui'
+            sourceSet = sourceSets.gameTest
+            loadedMods = [mods.cao_gametest]
+            gameDirectory = project.file('build/validation/qa17-native')
+            systemProperty 'neoforge.enableGameTest', 'true'
+            systemProperty 'neoforge.enabledGameTestNamespaces', 'cao_gametest,cao_parity,cao_performance'
+            systemProperty 'cao.validation.expectedVersion', 'none'
+            systemProperty 'cao.validation.workloads', 'true'
+            systemProperty 'cao.validation.profile', 'false'
+        }
+
+        qa16Server {
+            server()
+            programArgument '--nogui'
+            sourceSet = sourceSets.gameTest
+            loadedMods = [mods.cao_gametest]
+            gameDirectory = project.file('build/validation/qa17-v16')
+            systemProperty 'neoforge.enableGameTest', 'true'
+            systemProperty 'neoforge.enabledGameTestNamespaces', 'cao_gametest,cao_parity,cao_performance'
+            systemProperty 'cao.validation.expectedVersion', '1.6'
+            systemProperty 'cao.validation.workloads', 'true'
+            systemProperty 'cao.validation.profile', 'false'
+        }
+
+        qa17Server {
+            server()
+            programArgument '--nogui'
+            sourceSet = sourceSets.gameTest
+            loadedMods = [mods.cao_gametest]
+            gameDirectory = project.file('build/validation/qa17-v17')
+            systemProperty 'neoforge.enableGameTest', 'true'
+            systemProperty 'neoforge.enabledGameTestNamespaces', 'cao_gametest,cao_parity,cao_performance'
+            systemProperty 'cao.validation.expectedVersion', '1.7'
+            systemProperty 'cao.validation.workloads', 'true'
+            systemProperty 'cao.validation.profile', 'false'
+        }
+
+        qaNativeClient {
+            client()
+            sourceSet = sourceSets.gameTest
+            loadedMods = [mods.cao_gametest]
+            gameDirectory = project.file('build/validation/qa17-native-client')
+            systemProperty 'cao.validation.expectedVersion', 'none'
+            systemProperty 'cao.validation.workloads', 'true'
+            systemProperty 'cao.validation.profile', 'false'
+        }
+
+        qa16Client {
+            client()
+            sourceSet = sourceSets.gameTest
+            loadedMods = [mods.cao_gametest]
+            gameDirectory = project.file('build/validation/qa17-v16-client')
+            systemProperty 'cao.validation.expectedVersion', '1.6'
+            systemProperty 'cao.validation.workloads', 'true'
+            systemProperty 'cao.validation.profile', 'false'
+        }
+
+        qa17Client {
+            client()
+            sourceSet = sourceSets.gameTest
+            loadedMods = [mods.cao_gametest]
+            gameDirectory = project.file('build/validation/qa17-v17-client')
+            systemProperty 'cao.validation.expectedVersion', '1.7'
+            systemProperty 'cao.validation.workloads', 'true'
+            systemProperty 'cao.validation.profile', 'false'
         }
 
         data {
             data()
+            loadedMods = [mods[mod_id]]
             programArguments.addAll '--mod', project.mod_id, '--all', '--output', file('src/generated/resources/').getAbsolutePath(), '--existing', file('src/main/resources/').getAbsolutePath()
         }
 
         configureEach {
             systemProperty 'forge.logging.markers', 'REGISTRIES'
             logLevel = org.slf4j.event.Level.INFO
-        }
-    }
-
-    mods {
-        "${mod_id}" {
-            sourceSet(sourceSets.main)
+            if (name == 'validationServer' || name == 'validationDedicatedServer') {
+                def runId = providers.gradleProperty('caoValidationRun').getOrElse('scratch')
+                if (!(runId ==~ /[a-zA-Z0-9_-]+/)) {
+                    throw new GradleException('caoValidationRun must be a single directory name under build/validation')
+                }
+                gameDirectory = layout.buildDirectory.dir("validation/${runId}").get().asFile
+                sourceSet = sourceSets.gameTest
+                loadedMods = [mods.cao_gametest]
+                systemProperty 'neoforge.enabledGameTestNamespaces',
+                    providers.gradleProperty('caoValidationSuite').getOrElse('cao_parity')
+                systemProperty 'cao.validation.expectedVersion',
+                    providers.gradleProperty('caoValidationVersion').getOrElse('none')
+                systemProperty 'cao.validation.profile',
+                    providers.gradleProperty('caoValidationProfile').getOrElse('false')
+                systemProperty 'cao.validation.workloads',
+                    providers.gradleProperty('caoValidationWorkloads').getOrElse('false')
+                if (providers.gradleProperty('caoValidationJfr').getOrElse('false') == 'true') {
+                    jvmArgument '-XX:StartFlightRecording=filename=workload.jfr,settings=profile,dumponexit=true'
+                }
+                jvmArgument '-Xms2G'
+                jvmArgument '-Xmx2G'
+            }
         }
     }
 }
 
 configurations {
     runtimeClasspath.extendsFrom localRuntime
+    gameTestCompileOnly.extendsFrom compileOnly
+    gameTestRuntimeClasspath.extendsFrom localRuntime
 }
 
 dependencies {
+    // Create 6.0.10 already ships this JAR. javac does not see nested runtime JARs.
+    compileOnly('net.createmod.ponder:ponder-neoforge:1.0.82+mc1.21.1') { transitive = false }
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.4'
+    testRuntimeOnly 'com.google.code.gson:gson:2.10.1'
+    testImplementation 'org.ow2.asm:asm-tree:9.8'
+
     def createDependency = "maven.modrinth:LNytGWDc:${create_modrinth_version}"
     def createDevJar = providers.gradleProperty("create_dev_jar").map { file(it) }.orNull
 
@@ -96,6 +229,29 @@ dependencies {
         compileOnly files(createDevJar)
         localRuntime files(createDevJar)
     }
+}
+
+tasks.named('test', Test).configure {
+    useJUnitPlatform()
+}
+
+tasks.register('benchmarkDiagnostics', JavaExec) {
+    group = 'verification'
+    description = 'Benchmarks the bounded diagnostic ranking against a full sort.'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.levelsfr.createadvancedoptimization.util.TopResultsBenchmark'
+}
+
+tasks.register('profilerControlJar', JavaExec) {
+    group = 'verification'
+    description = 'Creates a benchmark-only copy of the release JAR without profiling hooks.'
+    def releaseJar = tasks.named('jar', Jar).flatMap { it.archiveFile }
+    def controlJar = layout.buildDirectory.file('validation/profiler-control/1.7-no-profiler-hooks.jar')
+    inputs.file(releaseJar)
+    outputs.file(controlJar)
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.levelsfr.createadvancedoptimization.diagnostics.profiler.ProfilerControlJar'
+    argumentProviders.add({ [releaseJar.get().asFile.absolutePath, controlJar.get().asFile.absolutePath] } as CommandLineArgumentProvider)
 }
 
 var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
@@ -128,7 +284,7 @@ publishing {
     }
     repositories {
         maven {
-            url "file://${project.projectDir}/repo"
+            url = "file://${project.projectDir}/repo"
         }
     }
 }

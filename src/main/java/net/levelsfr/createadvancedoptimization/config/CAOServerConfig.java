@@ -23,8 +23,13 @@ public final class CAOServerConfig {
     public static final ModConfigSpec.BooleanValue DEPLOYER_INSERT_FAST_REJECT_ENABLED;
     public static final ModConfigSpec.BooleanValue EXPERIMENTAL_PACKAGES_ENABLED;
 
-    private static volatile boolean diagnosticsEnabled = true;
-    private static volatile boolean beltTickFastPathsEnabled = true;
+    private static volatile boolean generalEnabled;
+    private static volatile boolean diagnosticsEnabled;
+    private static volatile boolean beltTickFastPathsEnabled;
+    private static volatile boolean divingBootsEnabled;
+    private static volatile boolean spoutRecipeCacheEnabled;
+    private static volatile boolean beltFunnelFastRejectEnabled;
+    private static volatile boolean deployerFastRejectEnabled;
 
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
@@ -50,19 +55,19 @@ public final class CAOServerConfig {
         builder.push("optimizations");
 
         builder.push("divingBoots");
-        DIVING_BOOTS_ENABLED = builder.comment("Avoids creating empty persistent data for entities without HeavyBoots and skips redundant marker writes/removals.")
+        DIVING_BOOTS_ENABLED = builder.comment("Avoids creating empty persistent data for entities without HeavyBoots.")
             .define("enabled", true);
         builder.pop();
 
         builder.push("spoutRecipeCache");
-        SPOUT_RECIPE_CACHE_ENABLED = builder.comment("Caches bounded per-spout official Create filling recipe lookups. Generic capability-based filling remains uncached.")
+        SPOUT_RECIPE_CACHE_ENABLED = builder.comment("Caches standard non-sequenced filling recipe candidates by item. Fluid tests and external capabilities stay live.")
             .define("enabled", true);
         SPOUT_RECIPE_CACHE_MAX_ENTRIES = builder.comment("Maximum bounded cache entries stored per spout.")
             .defineInRange("maxEntriesPerSpout", 4, 1, 32);
         builder.pop();
 
         builder.push("processingRecipeMemoization");
-        PROCESSING_RECIPE_MEMOIZATION_ENABLED = builder.comment("Enables one-tick memoization for Basin and Mechanical Crafter recipe lookup windows.")
+        PROCESSING_RECIPE_MEMOIZATION_ENABLED = builder.comment("Legacy setting retained for existing configs. Basin and Crafter recipe checks always run in Create.")
             .define("enabled", true);
         builder.pop();
 
@@ -84,7 +89,7 @@ public final class CAOServerConfig {
         builder.pop();
 
         builder.push("experimentalPackages");
-        EXPERIMENTAL_PACKAGES_ENABLED = builder.comment("Reserved for future PackageEntity behavior experiments. Kept disabled by default; current V1.1 logic is diagnostic-only.")
+        EXPERIMENTAL_PACKAGES_ENABLED = builder.comment("Reserved config key with no gameplay effect. Package monitoring follows diagnostics.enabled.")
             .define("enabled", false);
         builder.pop();
 
@@ -97,20 +102,51 @@ public final class CAOServerConfig {
     }
 
     public static void refreshCachedState() {
-        try {
-            diagnosticsEnabled = GENERAL_ENABLED.get() && DIAGNOSTICS_ENABLED.get();
-            beltTickFastPathsEnabled = GENERAL_ENABLED.get() && BELT_TICK_FAST_PATHS_ENABLED.get();
-        } catch (IllegalStateException ignored) {
-            diagnosticsEnabled = true;
-            beltTickFastPathsEnabled = true;
-        }
+        boolean enabled = SPEC.isLoaded() && GENERAL_ENABLED.get();
+        generalEnabled = enabled;
+        diagnosticsEnabled = enabled && DIAGNOSTICS_ENABLED.get();
+        beltTickFastPathsEnabled = enabled && BELT_TICK_FAST_PATHS_ENABLED.get();
+        divingBootsEnabled = enabled && DIVING_BOOTS_ENABLED.get();
+        spoutRecipeCacheEnabled = enabled && SPOUT_RECIPE_CACHE_ENABLED.get();
+        beltFunnelFastRejectEnabled = enabled && BELT_FUNNEL_FAST_REJECT_ENABLED.get();
+        deployerFastRejectEnabled = enabled && DEPLOYER_INSERT_FAST_REJECT_ENABLED.get();
+    }
+
+    public static void clearCachedState() {
+        generalEnabled = false;
+        diagnosticsEnabled = false;
+        beltTickFastPathsEnabled = false;
+        divingBootsEnabled = false;
+        spoutRecipeCacheEnabled = false;
+        beltFunnelFastRejectEnabled = false;
+        deployerFastRejectEnabled = false;
     }
 
     public static boolean diagnosticsEnabledFast() {
         return diagnosticsEnabled;
     }
 
+    public static boolean generalEnabled() {
+        return generalEnabled;
+    }
+
     public static boolean beltTickFastPathsEnabled() {
         return beltTickFastPathsEnabled;
+    }
+
+    public static boolean divingBootsEnabled() {
+        return divingBootsEnabled;
+    }
+
+    public static boolean spoutRecipeCacheEnabled() {
+        return spoutRecipeCacheEnabled;
+    }
+
+    public static boolean beltFunnelFastRejectEnabled() {
+        return beltFunnelFastRejectEnabled;
+    }
+
+    public static boolean deployerFastRejectEnabled() {
+        return deployerFastRejectEnabled;
     }
 }

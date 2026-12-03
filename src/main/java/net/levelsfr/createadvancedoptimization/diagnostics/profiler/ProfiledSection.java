@@ -162,6 +162,48 @@ public enum ProfiledSection {
         "Server-side synchronization of Create train map data.",
         "Mostly a sync/visibility cost; spikes may appear when train state changes often."
     ),
+    TRAIN_EARLY_TICK(
+        "Train Preparation Tick",
+        "Train.earlyTick",
+        "Trains",
+        "Prepares train runtime state, carriage information and signal occupancy.",
+        "Inspect trains with many carriages, large mounted inventories or busy signal groups."
+    ),
+    TRAIN_TICK(
+        "Train Movement Tick",
+        "Train.tick",
+        "Trains",
+        "Runs scheduling, navigation, carriage travel and collision checks.",
+        "Inspect route recalculation, inter-train collision checks and trains crossing chunk boundaries."
+    ),
+    BASIN_MATCH_RECIPES(
+        "Basin Recipe Matching",
+        "BasinOperatingBlockEntity.getMatchingRecipes",
+        "Basins",
+        "Checks Create's recipe candidates, simulated inputs and outputs, heat and filters.",
+        "Inspect frequently changing inputs and basins whose output routes are blocked."
+    ),
+    CRAFTER_APPLY_RECIPE(
+        "Mechanical Crafting",
+        "RecipeGridHandler.tryToApplyRecipe",
+        "Mechanical Crafters",
+        "Builds a crafting input, selects a recipe and assembles its result.",
+        "Inspect large grids and repeated assembly attempts with unavailable output space."
+    ),
+    CONTRAPTION_ENTITY_TICK(
+        "Contraption Entity Tick",
+        "AbstractContraptionEntity.tick",
+        "Contraptions",
+        "Ticks moving contraptions and their actor behavior.",
+        "Inspect moving contraptions with many actors or frequent movement across chunk boundaries."
+    ),
+    CONTRAPTION_COLLISION_TICK(
+        "Contraption Collision Tick",
+        "ContraptionHandler.tick",
+        "Contraptions",
+        "Processes entity collisions for loaded contraptions in a level.",
+        "Inspect overlapping collision volumes and nearby entities."
+    ),
     TRACK_GRAPH_SYNC_TICK(
         "Track Graph Sync",
         "TrackGraphSync.serverTick",

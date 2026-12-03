@@ -1,79 +1,71 @@
 package net.levelsfr.createadvancedoptimization.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.simibubi.create.content.fluids.spout.SpoutBlockEntity;
 import com.simibubi.create.content.kinetics.belt.behaviour.BeltProcessingBehaviour;
+import com.simibubi.create.content.kinetics.belt.behaviour.TransportedItemStackHandlerBehaviour;
+import com.simibubi.create.content.kinetics.belt.transport.TransportedItemStack;
 import java.util.Map;
 import net.levelsfr.createadvancedoptimization.config.CAOServerConfig;
 import net.levelsfr.createadvancedoptimization.diagnostics.OptimizationStats;
 import net.levelsfr.createadvancedoptimization.diagnostics.profiler.CreateProfilerManager;
 import net.levelsfr.createadvancedoptimization.diagnostics.profiler.ProfiledSection;
 import net.levelsfr.createadvancedoptimization.optimization.spout.SpoutRecipeCacheHolder;
-import net.levelsfr.createadvancedoptimization.optimization.spout.SpoutRecipeLookupKey;
 import net.levelsfr.createadvancedoptimization.optimization.spout.SpoutRecipeLookupOptimizer;
 import net.levelsfr.createadvancedoptimization.optimization.spout.SpoutRecipeLookupResult;
 import net.levelsfr.createadvancedoptimization.util.BoundedLruMap;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.neoforged.neoforge.fluids.FluidStack;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(SpoutBlockEntity.class)
 public abstract class SpoutBlockEntityMixin implements SpoutRecipeCacheHolder {
 
     @Unique
-    private Map<SpoutRecipeLookupKey, SpoutRecipeLookupResult> cao$spoutRecipeCache;
+    private Map<Item, SpoutRecipeLookupResult> cao$spoutRecipeCache;
 
     @Unique
     private int cao$cacheCapacity = -1;
 
     @Unique
-    private long cao$onItemReceivedStartedAt;
-
-    @Unique
-    private long cao$whenItemHeldStartedAt;
+    private Object cao$recipeContext;
 
     @Override
-    public Map<SpoutRecipeLookupKey, SpoutRecipeLookupResult> cao$getSpoutRecipeCache() {
-        int configuredCapacity = CAOServerConfig.SPOUT_RECIPE_CACHE_MAX_ENTRIES.get();
-        if (cao$spoutRecipeCache == null || configuredCapacity != cao$cacheCapacity) {
-            cao$spoutRecipeCache = new BoundedLruMap<>(configuredCapacity, ignored -> OptimizationStats.recordSpoutEviction());
-            cao$cacheCapacity = configuredCapacity;
+    public Map<Item, SpoutRecipeLookupResult> cao$getSpoutRecipeCache(Object recipeContext) {
+        int capacity = CAOServerConfig.SPOUT_RECIPE_CACHE_MAX_ENTRIES.get();
+        if (cao$spoutRecipeCache == null || capacity != cao$cacheCapacity) {
+            cao$spoutRecipeCache = new BoundedLruMap<>(capacity, ignored -> OptimizationStats.recordSpoutEviction());
+            cao$cacheCapacity = capacity;
+        } else if (recipeContext != cao$recipeContext) {
+            cao$spoutRecipeCache.clear();
         }
+        cao$recipeContext = recipeContext;
         return cao$spoutRecipeCache;
     }
 
-    @Inject(method = "onItemReceived", at = @At("HEAD"))
-    private void cao$profileOnItemReceivedStart(CallbackInfoReturnable<BeltProcessingBehaviour.ProcessingResult> cir) {
-        if (CreateProfilerManager.isProfilingEnabled()) {
-            cao$onItemReceivedStartedAt = CreateProfilerManager.begin(ProfiledSection.SPOUT_ON_ITEM_RECEIVED);
+    @WrapMethod(method = "onItemReceived")
+    private BeltProcessingBehaviour.ProcessingResult cao$profileReceived(TransportedItemStack stack, TransportedItemStackHandlerBehaviour handler, Operation<BeltProcessingBehaviour.ProcessingResult> original) {
+        int scope = CreateProfilerManager.begin(ProfiledSection.SPOUT_ON_ITEM_RECEIVED);
+        try {
+            return original.call(stack, handler);
+        } finally {
+            CreateProfilerManager.end(ProfiledSection.SPOUT_ON_ITEM_RECEIVED, scope);
         }
     }
 
-    @Inject(method = "onItemReceived", at = @At("RETURN"))
-    private void cao$profileOnItemReceivedEnd(CallbackInfoReturnable<BeltProcessingBehaviour.ProcessingResult> cir) {
-        if (cao$onItemReceivedStartedAt != 0L) {
-            CreateProfilerManager.end(ProfiledSection.SPOUT_ON_ITEM_RECEIVED, cao$onItemReceivedStartedAt);
-            cao$onItemReceivedStartedAt = 0L;
-        }
-    }
-
-    @Inject(method = "whenItemHeld", at = @At("HEAD"))
-    private void cao$profileWhenItemHeldStart(CallbackInfoReturnable<BeltProcessingBehaviour.ProcessingResult> cir) {
-        if (CreateProfilerManager.isProfilingEnabled()) {
-            cao$whenItemHeldStartedAt = CreateProfilerManager.begin(ProfiledSection.SPOUT_WHEN_ITEM_HELD);
-        }
-    }
-
-    @Inject(method = "whenItemHeld", at = @At("RETURN"))
-    private void cao$profileWhenItemHeldEnd(CallbackInfoReturnable<BeltProcessingBehaviour.ProcessingResult> cir) {
-        if (cao$whenItemHeldStartedAt != 0L) {
-            CreateProfilerManager.end(ProfiledSection.SPOUT_WHEN_ITEM_HELD, cao$whenItemHeldStartedAt);
-            cao$whenItemHeldStartedAt = 0L;
+    @WrapMethod(method = "whenItemHeld")
+    private BeltProcessingBehaviour.ProcessingResult cao$profileHeld(TransportedItemStack stack, TransportedItemStackHandlerBehaviour handler, Operation<BeltProcessingBehaviour.ProcessingResult> original) {
+        int scope = CreateProfilerManager.begin(ProfiledSection.SPOUT_WHEN_ITEM_HELD);
+        try {
+            return original.call(stack, handler);
+        } finally {
+            CreateProfilerManager.end(ProfiledSection.SPOUT_WHEN_ITEM_HELD, scope);
         }
     }
 

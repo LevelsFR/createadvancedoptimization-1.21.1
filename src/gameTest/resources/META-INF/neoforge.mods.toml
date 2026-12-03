@@ -1,0 +1,15 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="MPL-2.0"
+
+[[mods]]
+modId="cao_gametest"
+version="1"
+displayName="CAO Game Tests"
+
+[[dependencies.cao_gametest]]
+modId="create"
+type="required"
+versionRange="[6.0.10]"
+ordering="AFTER"
+side="SERVER"

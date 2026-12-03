@@ -1,14 +1,15 @@
 package net.levelsfr.createadvancedoptimization.diagnostics.packages;
 
 import com.simibubi.create.content.logistics.box.PackageEntity;
-import java.util.ArrayList;
+import it.unimi.dsi.fastutil.longs.Long2IntMap;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import net.levelsfr.createadvancedoptimization.CreateAdvancedOptimization;
 import net.levelsfr.createadvancedoptimization.config.CAOServerConfig;
+import net.levelsfr.createadvancedoptimization.util.TopResults;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -26,7 +27,7 @@ public final class PackageEntityMonitor {
     private int peakActiveTotal;
     private long spawnedSinceReset;
     private boolean warningSent;
-    private long lastWarningGameTime;
+    private int lastWarningTick;
 
     private static final int STATIONARY_AGE_TICKS = 100;
     private static final double STATIONARY_SPEED_SQR = 0.000001D;
@@ -39,7 +40,7 @@ public final class PackageEntityMonitor {
     }
 
     public synchronized void onEntityJoin(Entity entity, Level level, boolean loadedFromDisk) {
-        if (!isEnabled() || !(entity instanceof PackageEntity) || level.isClientSide) {
+        if (!isEnabled() || !(entity instanceof PackageEntity) || !(level instanceof ServerLevel)) {
             return;
         }
 
@@ -50,16 +51,16 @@ public final class PackageEntityMonitor {
             spawnedSinceReset++;
         }
 
-        long gameTime = level.getGameTime();
-        if (activeTotal >= CAOServerConfig.PACKAGE_ENTITY_WARNING_THRESHOLD.get() && shouldWarn(gameTime, 200L)) {
+        int tick = ((ServerLevel) level).getServer().getTickCount();
+        if (activeTotal >= CAOServerConfig.PACKAGE_ENTITY_WARNING_THRESHOLD.get() && (!warningSent || tick - lastWarningTick >= 200)) {
             warningSent = true;
-            lastWarningGameTime = gameTime;
+            lastWarningTick = tick;
             CreateAdvancedOptimization.LOGGER.warn("Active Create PackageEntity count reached {} on {}.", activeTotal, level.dimension().location());
         }
     }
 
     public synchronized void onEntityLeave(Entity entity, Level level) {
-        if (!isEnabled() || !(entity instanceof PackageEntity) || level.isClientSide) {
+        if (!isEnabled() || !(entity instanceof PackageEntity) || !(level instanceof ServerLevel)) {
             return;
         }
 
@@ -94,75 +95,63 @@ public final class PackageEntityMonitor {
         peakActiveTotal = 0;
         spawnedSinceReset = 0L;
         warningSent = false;
-        lastWarningGameTime = 0L;
+        lastWarningTick = 0;
         if (server != null && isEnabled()) {
             rescan(server);
         }
     }
 
     public synchronized void rescan(MinecraftServer server) {
+        PackageScan scan = scan(server, 0, 0, false);
         activeByDimension.clear();
-        activeTotal = 0;
-        spawnedSinceReset = 0L;
-        if (!isEnabled()) {
-            peakActiveTotal = 0;
-            return;
-        }
-        for (ServerLevel level : server.getAllLevels()) {
-            for (Entity entity : level.getAllEntities()) {
-                if (entity instanceof PackageEntity) {
-                    activeTotal++;
-                    activeByDimension.merge(level.dimension(), 1, Integer::sum);
-                }
-            }
-        }
+        activeByDimension.putAll(scan.activeByDimension());
+        activeTotal = scan.diagnostics().active();
         peakActiveTotal = Math.max(peakActiveTotal, activeTotal);
     }
 
-    public synchronized List<ChunkPackageCount> collectTopChunks(MinecraftServer server, int limit) {
-        if (!isEnabled()) {
-            return List.of();
-        }
-
-        Map<ChunkKey, Integer> counts = new HashMap<>();
-        for (ServerLevel level : server.getAllLevels()) {
-            for (Entity entity : level.getAllEntities()) {
-                if (!(entity instanceof PackageEntity)) {
-                    continue;
-                }
-                ChunkPos chunkPos = entity.chunkPosition();
-                ChunkKey key = new ChunkKey(level.dimension(), chunkPos.x, chunkPos.z);
-                counts.merge(key, 1, Integer::sum);
-            }
-        }
-
-        List<ChunkPackageCount> result = new ArrayList<>();
-        counts.entrySet().stream()
-            .sorted(Map.Entry.<ChunkKey, Integer>comparingByValue(Comparator.reverseOrder()))
-            .limit(limit)
-            .forEach(entry -> result.add(new ChunkPackageCount(entry.getKey(), entry.getValue())));
-        return result;
+    public List<ChunkPackageCount> collectTopChunks(MinecraftServer server, int limit) {
+        return scan(server, limit, 0, false).topChunks();
     }
 
-    public synchronized PackageDiagnostics collectDiagnostics(MinecraftServer server, int stalledLimit) {
+    public PackageDiagnostics collectDiagnostics(MinecraftServer server, int stalledLimit) {
+        return scan(server, 0, stalledLimit, true).diagnostics();
+    }
+
+    public PackageScan collectReportSnapshot(MinecraftServer server, int limit) {
+        return scan(server, limit, limit, true);
+    }
+
+    private static PackageScan scan(MinecraftServer server, int chunkLimit, int stalledLimit, boolean measureAge) {
         if (!isEnabled()) {
-            return PackageDiagnostics.empty();
+            return new PackageScan(Map.of(), List.of(), PackageDiagnostics.empty());
         }
 
+        TopResults<ChunkPackageCount> topChunks = new TopResults<>(chunkLimit, CHUNKS_BY_COUNT);
+        TopResults<PackageSnapshot> stalledPackages = new TopResults<>(stalledLimit, PACKAGES_BY_AGE);
+        Map<ResourceKey<Level>, Integer> byDimension = new LinkedHashMap<>();
         int active = 0;
         long totalAgeTicks = 0L;
         int maxAgeTicks = 0;
         int stationaryCandidates = 0;
         int oldPackages = 0;
-        List<PackageSnapshot> stalledPackages = new ArrayList<>();
 
         for (ServerLevel level : server.getAllLevels()) {
+            ResourceKey<Level> dimension = level.dimension();
+            Long2IntOpenHashMap chunkCounts = chunkLimit > 0 ? new Long2IntOpenHashMap() : null;
+            int inDimension = 0;
             for (Entity entity : level.getAllEntities()) {
                 if (!(entity instanceof PackageEntity packageEntity)) {
                     continue;
                 }
 
-                active++;
+                inDimension++;
+                if (chunkCounts != null) {
+                    chunkCounts.addTo(packageEntity.chunkPosition().toLong(), 1);
+                }
+                if (!measureAge) {
+                    continue;
+                }
+
                 int ageTicks = packageEntity.tickCount;
                 totalAgeTicks += ageTicks;
                 maxAgeTicks = Math.max(maxAgeTicks, ageTicks);
@@ -171,31 +160,48 @@ public final class PackageEntityMonitor {
                 }
 
                 Vec3 movement = packageEntity.getDeltaMovement();
-                boolean stationary = ageTicks >= STATIONARY_AGE_TICKS && movement.lengthSqr() <= STATIONARY_SPEED_SQR;
-                if (stationary) {
+                if (ageTicks >= STATIONARY_AGE_TICKS && movement.lengthSqr() <= STATIONARY_SPEED_SQR) {
                     stationaryCandidates++;
-                    stalledPackages.add(new PackageSnapshot(
-                        level.dimension(),
-                        packageEntity.getX(),
-                        packageEntity.getY(),
-                        packageEntity.getZ(),
-                        packageEntity.chunkPosition().x,
-                        packageEntity.chunkPosition().z,
-                        ageTicks,
-                        packageEntity.insertionDelay,
-                        movement.length()
-                    ));
+                    if (stalledLimit > 0) {
+                        ChunkPos chunk = packageEntity.chunkPosition();
+                        stalledPackages.add(new PackageSnapshot(dimension, packageEntity.getX(), packageEntity.getY(),
+                            packageEntity.getZ(), chunk.x, chunk.z, ageTicks, packageEntity.insertionDelay, movement.length()));
+                    }
+                }
+            }
+
+            if (inDimension > 0) {
+                byDimension.put(dimension, inDimension);
+                active += inDimension;
+            }
+            if (chunkCounts != null) {
+                for (Long2IntMap.Entry entry : chunkCounts.long2IntEntrySet()) {
+                    long chunk = entry.getLongKey();
+                    topChunks.add(new ChunkPackageCount(new ChunkKey(dimension, ChunkPos.getX(chunk), ChunkPos.getZ(chunk)), entry.getIntValue()));
                 }
             }
         }
 
-        stalledPackages.sort(Comparator.comparingInt(PackageSnapshot::ageTicks).reversed());
-        if (stalledPackages.size() > stalledLimit) {
-            stalledPackages = new ArrayList<>(stalledPackages.subList(0, stalledLimit));
-        }
-
         double averageAgeTicks = active == 0 ? 0.0D : totalAgeTicks / (double) active;
-        return new PackageDiagnostics(active, averageAgeTicks, maxAgeTicks, stationaryCandidates, oldPackages, stalledPackages);
+        return new PackageScan(byDimension, topChunks.sorted(),
+            new PackageDiagnostics(active, averageAgeTicks, maxAgeTicks, stationaryCandidates, oldPackages, stalledPackages.sorted()));
+    }
+
+    private static final Comparator<ChunkPackageCount> CHUNKS_BY_COUNT = Comparator
+        .comparingInt(ChunkPackageCount::count).reversed()
+        .thenComparing(count -> count.key().dimension().location())
+        .thenComparingInt(count -> count.key().chunkX())
+        .thenComparingInt(count -> count.key().chunkZ());
+
+    private static final Comparator<PackageSnapshot> PACKAGES_BY_AGE = Comparator
+        .comparingInt(PackageSnapshot::ageTicks).reversed()
+        .thenComparing(snapshot -> snapshot.dimension().location())
+        .thenComparingDouble(PackageSnapshot::x)
+        .thenComparingDouble(PackageSnapshot::y)
+        .thenComparingDouble(PackageSnapshot::z);
+
+    public record PackageScan(Map<ResourceKey<Level>, Integer> activeByDimension,
+                              List<ChunkPackageCount> topChunks, PackageDiagnostics diagnostics) {
     }
 
     public record ChunkPackageCount(ChunkKey key, int count) {
@@ -257,10 +263,6 @@ public final class PackageEntityMonitor {
     }
 
     private static boolean isEnabled() {
-        return CAOServerConfig.GENERAL_ENABLED.get() && CAOServerConfig.DIAGNOSTICS_ENABLED.get();
-    }
-
-    private boolean shouldWarn(long gameTime, long cooldownTicks) {
-        return !warningSent || (gameTime >= lastWarningGameTime && gameTime - lastWarningGameTime >= cooldownTicks);
+        return CAOServerConfig.diagnosticsEnabledFast();
     }
 }

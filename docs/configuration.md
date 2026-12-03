@@ -16,9 +16,9 @@ Create: Advanced Optimization uses a server config only.
 `[diagnostics]`
 
 - `enabled = true`
-  Enables commands, profiling, reports, and package diagnostics.
+  Enables live profiling and package/belt diagnostics. Status and stats stay available.
 - `lagSpikeThresholdMs = 50`
-  MSPT threshold used to count lag spikes in reports.
+  MSPT threshold used to count lag spikes, captured at the start of each profile.
 - `profileDefaultDurationSeconds = 30`
   Default profiling window for admin workflows.
 - `packageEntityWarningThreshold = 200`
@@ -29,24 +29,19 @@ Create: Advanced Optimization uses a server config only.
 `[optimizations.divingBoots]`
 
 - `enabled = true`
-  Skips redundant `HeavyBoots` marker writes and removals when the marker is already in the desired state.
+  Avoids allocating persistent data when a living entity without Diving Boots has none. Existing marker writes and stale-marker removal follow Create.
 
 `[optimizations.spoutRecipeCache]`
 
 - `enabled = true`
-  Enables the bounded local spout recipe cache for official Create filling lookups.
+  Enables the bounded per-spout cache for matching standard filling recipes by item. Sequenced assembly, fluid predicates, and capability-based filling are evaluated live. A custom filling recipe or custom item ingredient uses the native lookup.
 - `maxEntriesPerSpout = 4`
   Maximum cached lookup states stored per spout.
-
-`[optimizations.processingRecipeMemoization]`
-
-- `enabled = true`
-  Enables one-tick memoization for Basin and Mechanical Crafter recipe windows.
 
 `[optimizations.belts]`
 
 - `tickFastPaths = true`
-  Reuses the block state already maintained by each belt block entity and skips temporary entity-passenger cleanup allocation when a moving controller has no passengers. This does not skip ticks or alter transported-item cadence.
+  Reuses the block entity state for an active real server belt. Skips empty passenger cleanup and empty item traversal after Create has handled its pending transfers and direction changes.
 
 `[optimizations.beltFunnels]`
 
@@ -56,17 +51,18 @@ Create: Advanced Optimization uses a server config only.
 `[optimizations.deployers]`
 
 - `fastRejectFullHandInsertions = true`
-  Avoids redundant copy/split work when belt or inventory insertion attempts hit a deployer hand that is already full.
+  Avoids redundant copy/split work at exactly zero remaining capacity. Overfilled stacks follow the native insertion path.
 
-`[optimizations.experimentalPackages]`
+## Inactive keys retained for compatibility
 
-- `enabled = false`
-  Reserved for future `PackageEntity` behavior experiments. V1.4 keeps package handling diagnostic-only by default.
+| Key | Effect in 1.7 |
+| --- | --- |
+| `optimizations.processingRecipeMemoization.enabled` | Ignored at either value. Basin and Mechanical Crafter recipe checks always run through Create. |
+| `optimizations.experimentalPackages.enabled` | Ignored for gameplay at either value. Package monitoring is controlled by `diagnostics.enabled`. |
+
+Existing configuration files can keep both keys. Changing them has no effect on machine or package behavior in 1.7.
 
 ## Notes
 
-- Options below are either active in the current release or explicitly marked as reserved.
-- The spout cache is enabled by default because the current implementation only memoizes bounded official Create filling lookups and still leaves dynamic external capability-based filling uncached.
-- The belt tick fast paths are enabled by default because they remove redundant lookup/allocation work without delaying any belt tick.
-- The experimental package section is intentionally off by default and currently only exposes its reserved status flag; package handling remains diagnostic-only.
+- The Spout cache rebuilds its recipe context on datapack reload and uses the new context on the next access.
 - No client config is generated.

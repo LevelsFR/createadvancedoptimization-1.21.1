@@ -22,6 +22,7 @@ Shows:
 Starts a lightweight Create-focused profiling session.
 
 When `seconds` is omitted, the configured `diagnostics.profileDefaultDurationSeconds` value is used.
+The requested duration corresponds to 20 server ticks per second. A lagging server can take longer in wall-clock time.
 
 When the requested duration ends, the profiler stops automatically and immediately exports:
 
@@ -57,12 +58,12 @@ Each export now writes:
 
 The JSON report contains the session metrics, hotspot methods and families, package diagnostics, optimization counters, alerts, and recommendations.
 
-The report's peak and spawned PackageEntity values are measured for that profiling session; using `/cao reset` before every profile is not required.
+The session freezes PackageEntity join counts at completion and records an observed peak from tick samples. Active, chunk, age, and stationary-candidate counts come from one live scan at export time. Age is entity ticks since loading, converted to seconds at 20 TPS. A stationary candidate has near-zero velocity at the scan and at least 100 entity ticks of age.
 
 - `/createadvancedoptimization report compare`
 - `/cao report compare`
 
-Compares the two most recent JSON reports and displays the MSPT, lag-spike, profiled Create time, and top-hotspot deltas.
+Compares the latest exports from two distinct sessions. Profiled Create time is normalized per tick and compared only across matching timing models. Lag-spike count deltas require equal sample counts and thresholds.
 
 The comparison also provides direct buttons for opening the older and newer HTML reports when running on an integrated or local server.
 
@@ -76,7 +77,8 @@ The report includes:
 - max MSPT
 - tick spikes above threshold
 - grouped hotspot families
-- top profiled Create methods
+- top profiled Create methods ranked by self time, which excludes measured child sections
+- inclusive time and time on spike ticks per method in JSON, plus the largest measured contributor on the slowest sampled tick
 - per-tick call frequency metrics
 - active and peak package counts
 - package counts by dimension
@@ -118,7 +120,7 @@ Scans loaded levels on demand and prints the most package-heavy chunks.
 Scans ticking loaded chunks on demand and prints:
 
 - loaded belt segment and controller counts
-- moving and item-carrying controller counts
+- moving controllers at their effective Create speed and item-carrying controller counts
 - transported stack and entity-passenger totals
 - top controllers ordered by transported stacks, passengers, then belt length
 

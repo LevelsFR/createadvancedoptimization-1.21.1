@@ -5,6 +5,8 @@ import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 import net.levelsfr.createadvancedoptimization.CreateAdvancedOptimization;
 import net.levelsfr.createadvancedoptimization.compatibility.CreateCompatibility;
 import net.levelsfr.createadvancedoptimization.config.CAOServerConfig;
@@ -12,9 +14,9 @@ import net.levelsfr.createadvancedoptimization.diagnostics.OptimizationStats;
 import net.levelsfr.createadvancedoptimization.diagnostics.belts.BeltDiagnostics;
 import net.levelsfr.createadvancedoptimization.diagnostics.packages.PackageEntityMonitor;
 import net.levelsfr.createadvancedoptimization.diagnostics.profiler.CreateProfilerManager;
+import net.levelsfr.createadvancedoptimization.diagnostics.profiler.ProfiledSection;
 import net.levelsfr.createadvancedoptimization.diagnostics.profiler.ReportWriter;
 import net.levelsfr.createadvancedoptimization.diagnostics.profiler.ReportWriter.ExportedReport;
-import net.levelsfr.createadvancedoptimization.optimization.processing.ProcessingMemoizationService;
 import net.levelsfr.createadvancedoptimization.util.SignatureUtil;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
@@ -90,19 +92,18 @@ public final class CAOCommands {
         send(source, false, statusLine("General", boolLabel(CAOServerConfig.GENERAL_ENABLED.get())));
         send(source, false, statusLine("Diagnostics", boolLabel(CAOServerConfig.DIAGNOSTICS_ENABLED.get())));
         send(source, false, statusLine("Profiler", active != null && CreateProfilerManager.isProfilingEnabled() ? "active for " + active.requestedDurationSeconds() + "s" : "idle"));
-        send(source, false, statusLine("Packages", monitor.getActiveTotal() + " active, peak " + monitor.getPeakActiveTotal()
+        send(source, false, statusLine("Packages", packageDiagnostics.active() + " active, observed peak " + monitor.getPeakActiveTotal()
             + ", avg age " + formatDecimal(packageDiagnostics.averageAgeSeconds()) + "s, stalled " + packageDiagnostics.stationaryCandidates()));
         send(source, false, statusLine("Optimization Events", stats.totalFastRejects()
             + " total, avoided copies~" + stats.estimatedAvoidedStackCopies()
             + ", avoided splits~" + stats.estimatedAvoidedStackSplits()));
         send(source, false, statusLine("Spout Cache", cacheLine(stats.spoutCache())));
-        send(source, false, statusLine("Basin Memo", cacheLine(stats.basinCache())));
-        send(source, false, statusLine("Crafter Memo", cacheLine(stats.crafterCache())));
         send(source, false, statusLine("Diving Boots", boolLabel(CAOServerConfig.DIVING_BOOTS_ENABLED.get())));
         send(source, false, statusLine("Spout Cache Enabled", boolLabel(CAOServerConfig.SPOUT_RECIPE_CACHE_ENABLED.get())));
-        send(source, false, statusLine("Processing Memo Enabled", boolLabel(CAOServerConfig.PROCESSING_RECIPE_MEMOIZATION_ENABLED.get())));
+        send(source, false, statusLine("Basin & Crafter Recipes", "native Create evaluation"));
         send(source, false, statusLine("Belt Tick Fast Paths", boolLabel(CAOServerConfig.BELT_TICK_FAST_PATHS_ENABLED.get())));
-        send(source, false, statusLine("Experimental Packages", boolLabel(CAOServerConfig.EXPERIMENTAL_PACKAGES_ENABLED.get())));
+        send(source, false, statusLine("Experimental Packages", "reserved (configured "
+            + boolLabel(CAOServerConfig.EXPERIMENTAL_PACKAGES_ENABLED.get()) + ")"));
         return 1;
     }
 
@@ -111,11 +112,8 @@ public final class CAOCommands {
         send(source, false, titleLine("Create: Advanced Optimization", "Stats"));
         send(source, false, statusLine("Belt Funnel Fast Rejects", Long.toString(stats.beltFunnelFastRejects())));
         send(source, false, statusLine("Deployer Full-Hand Rejects", Long.toString(stats.deployerFullHandFastRejects())));
-        send(source, false, statusLine("Diving Boots Marker Writes Skipped", Long.toString(stats.divingBootsMarkerWritesSkipped())));
-        send(source, false, statusLine("Diving Boots Marker Removals Skipped", Long.toString(stats.divingBootsMarkerRemovalsSkipped())));
+        send(source, false, statusLine("Diving Boots: Empty Data Allocations Avoided", Long.toString(stats.divingBootsMarkerRemovalsSkipped())));
         send(source, false, statusLine("Spout Cache", detailedCacheLine(stats.spoutCache())));
-        send(source, false, statusLine("Basin Memo", detailedCacheLine(stats.basinCache())));
-        send(source, false, statusLine("Crafter Memo", detailedCacheLine(stats.crafterCache())));
         send(source, false, Component.literal(" Timing fields are populated only by diagnostic sampling builds; zero means no sampled timing was recorded.")
             .withStyle(ChatFormatting.DARK_GRAY));
         return 1;
@@ -139,13 +137,15 @@ public final class CAOCommands {
         send(source, false, Component.literal(" Signals only: correlate this summary with the factory and a Spark sample.")
             .withStyle(ChatFormatting.DARK_GRAY));
 
-        if (session == null || session.sortedEntries().isEmpty()) {
+        List<Map.Entry<ProfiledSection, CreateProfilerManager.MethodStats>> hotspots =
+            session == null ? List.of() : session.sortedEntries();
+        if (hotspots.isEmpty()) {
             send(source, false, statusLine("Profiler", "no hotspot sample available; run /cao profile start"));
         } else {
-            var top = session.sortedEntries().get(0);
+            var top = hotspots.getFirst();
             double msPerTick = session.tickSamples() == 0 ? 0.0D : top.getValue().totalMillis() / session.tickSamples();
-            send(source, false, statusLine("Top sampled hotspot", top.getKey().label() + " " + formatDecimal(msPerTick) + " ms/tick"));
-            if (session.maxMspt() >= CAOServerConfig.LAG_SPIKE_THRESHOLD_MS.get()) {
+            send(source, false, statusLine("Top sampled hotspot", top.getKey().label() + " " + formatDecimal(msPerTick) + " ms self/tick"));
+            if (session.ticksAboveThreshold() > 0) {
                 send(source, false, statusLine("Profiler signal", "MSPT threshold exceeded; compare with Spark during the same event"));
             }
         }
@@ -232,7 +232,7 @@ public final class CAOCommands {
         try {
             ReportWriter.ReportComparison comparison = ReportWriter.compareLatestReports();
             if (comparison == null) {
-                send(source, false, errorLine("At least two JSON reports are required for a comparison."));
+                send(source, false, errorLine("Export two distinct profiling sessions before comparing reports."));
                 return 0;
             }
 
@@ -241,10 +241,18 @@ public final class CAOCommands {
                 + " (" + signedDecimal(comparison.newerAverageMspt() - comparison.olderAverageMspt()) + ")"));
             send(source, false, statusLine("Maximum MSPT", formatDecimal(comparison.newerMaxMspt())
                 + " (" + signedDecimal(comparison.newerMaxMspt() - comparison.olderMaxMspt()) + ")"));
-            send(source, false, statusLine("Lag spikes", comparison.newerTicksAboveThreshold()
-                + " (" + signedLong(comparison.newerTicksAboveThreshold() - comparison.olderTicksAboveThreshold()) + ")"));
-            send(source, false, statusLine("Profiled Create", formatDecimal(comparison.newerProfiledCreateMs())
-                + " ms (" + signedDecimal(comparison.newerProfiledCreateMs() - comparison.olderProfiledCreateMs()) + ")"));
+            if (comparison.comparableSpikes()) {
+                send(source, false, statusLine("Lag spikes", comparison.newerTicksAboveThreshold()
+                    + " (" + signedLong(comparison.newerTicksAboveThreshold() - comparison.olderTicksAboveThreshold()) + ")"));
+            } else {
+                send(source, false, statusLine("Lag spikes", "comparison requires equal sample counts and thresholds"));
+            }
+            if (comparison.comparableTimings()) {
+                send(source, false, statusLine("Profiled Create", formatDecimal(comparison.newerProfiledMsPerTick())
+                    + " ms self/tick (" + signedDecimal(comparison.newerProfiledMsPerTick() - comparison.olderProfiledMsPerTick()) + ")"));
+            } else {
+                send(source, false, statusLine("Profiled Create", "comparison requires matching timing models and tick samples"));
+            }
             send(source, false, statusLine("Top hotspot", comparison.newerTopHotspot() + " "
                 + formatDecimal(comparison.newerTopHotspotMsPerTick()) + " ms/tick"));
             send(source, false, statusLine("Reports", comparison.olderReport().getFileName() + " -> " + comparison.newerReport().getFileName()));
@@ -336,11 +344,10 @@ public final class CAOCommands {
         CAOServerConfig.refreshCachedState();
         CreateProfilerManager.resetAll();
         SignatureUtil.invalidateRecipeCaches();
-        ProcessingMemoizationService.invalidateAll();
         OptimizationStats.reset();
         PackageEntityMonitor.getInstance().reset(source.getServer());
         send(source, true, titleLine("Create: Advanced Optimization", "Reset"));
-        send(source, false, Component.literal(" Profiler sessions, cache statistics, recipe memoization caches, and package diagnostics were cleared.").withStyle(ChatFormatting.GRAY));
+        send(source, false, Component.literal(" Profiler sessions, cache statistics, Spout recipe caches, and package diagnostics were cleared.").withStyle(ChatFormatting.GRAY));
         return 1;
     }
 

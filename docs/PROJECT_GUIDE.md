@@ -2,7 +2,7 @@
 
 NeoForge server diagnostics and focused optimizations for Create 6.0.10.
 
-Source and publication snapshot: **2026-10-27**. This guide describes the checked-out source; a download page can contain an earlier release.
+Source snapshot: **2026-12-03**. The validated 1.7 release JAR is recorded below; Modrinth and CurseForge distribution is maintained separately.
 
 ## Status and official links
 
@@ -12,20 +12,27 @@ Source and publication snapshot: **2026-10-27**. This guide describes the checke
 
 ## Features in the current source
 
-- Version-specific Create compatibility guard and per-feature server configuration.
-- Profiler and diagnostic summaries for factories, packages, belts and processing systems.
-- Timestamped text, HTML and JSON reports with report comparison.
-- Bounded local lookup caches and one-tick recipe memoization.
-- Belt and transported-item fast paths, monitoring and on-demand belt scans.
+- Version-specific Create compatibility guard and per-feature server configuration for Minecraft 1.21.1, NeoForge and Create 6.0.10.
+- Profiler reports in TXT, HTML and JSON with per-section self time, inclusive time, per-tick comparisons and the dominant measured section on the slowest tick.
+- Diagnostics for belts, packages, basins, Mechanical Crafters, spouts, trains and contraptions.
+- Bounded standard Spout recipe-candidate cache with live evaluation for sequenced assembly, custom ingredients, fluids and item capabilities.
+- Mechanical Crafter candidate filtering for standard shaped recipes by grid dimensions; custom recipes keep native matching and recipe results are not memoized.
+- Belt empty-inventory and passenger fast paths, plus a Deployer insertion fast reject that retains native handling for oversized stacks.
+- Package counts, ages and busiest chunks collected together for report exports.
+
+## Release artifact and performance evidence
+
+The final v1.7 JAR has SHA-256 `b06523ae3f565776e95ad60dd33d513bcad34200158ed72d8a214c0b33ee9031`. Automated final QA completed 63 GameTest executions across Native, 1.6 and 1.7 profiles, and 15 sequential dedicated-server synthetic benchmark runs across three workloads. The synthetic medians with the profiler disabled were 2.305/1.058 ms (Create/CAO 1.7) for repetitive, 6.049/3.254 ms for mixed, and 1.063/0.505 ms for logistics. These are not measurements of production TPS or real-factory throughput. See the [final QA report](qa-execution-2026-12-03.md), [QA setup and manual exercises](qa-final-1.7.md), and [CPU analysis](cpu-1.7.md).
 
 ## Compatibility and dependencies
 
 | Component | Value |
 | --- | --- |
-| Source version | `1.6` |
+| Source version | `1.7` |
 | Minecraft baseline | `1.21.1` |
 | JDK | `21` |
-| Active branch | `master` |
+| Prepared release branch | `levelsfr/release-v1.7` |
+| Stable target branch | `master` |
 
 | Loader | Dependency | Declared constraint | Requirement |
 | --- | --- | --- | --- |

@@ -3,10 +3,12 @@
   "package": "net.levelsfr.createadvancedoptimization.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
+    "AbstractContraptionEntityMixin",
     "BasinOperatingBlockEntityMixin",
     "BeltBlockEntityMixin",
     "BeltInventoryMixin",
     "BeltFunnelInteractionHandlerMixin",
+    "ContraptionHandlerMixin",
     "DeployerItemHandlerMixin",
     "DivingBootsItemMixin",
     "FluidTransportBehaviourMixin",
@@ -17,17 +19,17 @@
     "PackageEntityMixin",
     "PipeConnectionMixin",
     "RecipeGridHandlerMixin",
+    "RecipeManagerMixin",
     "RedstoneLinkNetworkHandlerMixin",
     "ServerChainConveyorHandlerMixin",
     "SmartBlockEntityTickerMixin",
     "SpoutBlockEntityMixin",
     "TrackGraphSyncMixin",
     "TrainMapSyncMixin",
+    "TrainMixin",
     "accessor.BeltBlockEntityAccessor",
     "accessor.ChunkMapAccessor",
-    "accessor.EntityPersistentDataAccessor",
-    "accessor.GroupedItemsAccessor",
-    "accessor.KineticBlockEntityAccessor"
+    "accessor.EntityPersistentDataAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

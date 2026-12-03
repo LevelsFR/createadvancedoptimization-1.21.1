@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -35,6 +36,7 @@ public final class ReportWriter {
     private static final DateTimeFormatter DISPLAY_TIMESTAMP = DateTimeFormatter.ISO_OFFSET_DATE_TIME.withZone(ZoneOffset.UTC);
     private static final Gson JSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String LOGO_RESOURCE_NAME = "createadvancedoptimization-logo.png";
+    private static final String TIMING_MODEL = "server-tick-exclusive-v1";
     private static final int TOP_CHUNK_LIMIT = 10;
     private static final int TEXT_TOP_METHOD_LIMIT = 5;
 
@@ -77,6 +79,7 @@ public final class ReportWriter {
         try (Stream<Path> stream = Files.walk(reportsDir, 2)) {
             Path latestHtml = stream
                 .filter(path -> Files.isRegularFile(path) && path.getFileName().toString().endsWith(".html"))
+                .filter(path -> Files.isRegularFile(textSibling(path)))
                 .sorted(Comparator.comparing((Path path) -> path.getFileName().toString()).reversed())
                 .findFirst()
                 .orElse(null);
@@ -85,49 +88,71 @@ public final class ReportWriter {
             }
 
             String htmlName = latestHtml.getFileName().toString();
-            String textName = htmlName.substring(0, htmlName.length() - ".html".length()) + ".txt";
-            Path textReport = latestHtml.resolveSibling(textName);
-            if (!Files.exists(textReport)) {
-                return null;
-            }
-
-            return new ExportedReport(textReport, latestHtml, latestHtml.resolveSibling(htmlName.substring(0, htmlName.length() - ".html".length()) + ".json"));
+            return new ExportedReport(textSibling(latestHtml), latestHtml,
+                latestHtml.resolveSibling(htmlName.substring(0, htmlName.length() - ".html".length()) + ".json"));
         }
     }
 
+    private static Path textSibling(Path html) {
+        String name = html.getFileName().toString();
+        return html.resolveSibling(name.substring(0, name.length() - ".html".length()) + ".txt");
+    }
+
     public static ReportComparison compareLatestReports() throws IOException {
-        Path reportsDir = getReportsDir();
+        return compareLatestReports(getReportsDir());
+    }
+
+    static ReportComparison compareLatestReports(Path reportsDir) throws IOException {
+        JsonObject newer = null;
+        Path newerPath = null;
         if (!Files.isDirectory(reportsDir)) {
             return null;
         }
 
-        List<Path> reports;
         try (Stream<Path> stream = Files.walk(reportsDir, 2)) {
-            reports = stream
+            List<Path> reports = stream
                 .filter(path -> Files.isRegularFile(path) && path.getFileName().toString().endsWith(".json"))
                 .sorted(Comparator.comparing((Path path) -> path.getFileName().toString()).reversed())
-                .limit(2)
                 .toList();
+            for (Path path : reports) {
+                try {
+                    JsonObject report = JSON.fromJson(Files.readString(path), JsonObject.class);
+                    if (report == null || !report.has("sessionId") || !report.has("averageMspt")) {
+                        continue;
+                    }
+                    if (newer == null) {
+                        newer = report;
+                        newerPath = path;
+                    } else if (!report.get("sessionId").equals(newer.get("sessionId"))) {
+                        return compare(newerPath, newer, path, report);
+                    }
+                } catch (JsonParseException exception) {
+                    // A partial export should not hide earlier complete sessions.
+                }
+            }
         }
-        if (reports.size() < 2) {
-            return null;
-        }
+        return null;
+    }
 
-        JsonObject newer = JSON.fromJson(Files.readString(reports.get(0)), JsonObject.class);
-        JsonObject older = JSON.fromJson(Files.readString(reports.get(1)), JsonObject.class);
+    private static ReportComparison compare(Path newerPath, JsonObject newer, Path olderPath, JsonObject older) {
+        long newerTicks = integer(newer, "tickSamples");
+        long olderTicks = integer(older, "tickSamples");
+        double newerProfiledMs = number(newer, "profiledCreateTimeMs");
+        double olderProfiledMs = number(older, "profiledCreateTimeMs");
+        boolean comparableTimings = newerTicks > 0 && olderTicks > 0
+            && newer.has("timingModel") && newer.get("timingModel").equals(older.get("timingModel"));
+        boolean comparableSpikes = newerTicks > 0 && newerTicks == olderTicks
+            && newer.has("lagSpikeThresholdMs") && newer.get("lagSpikeThresholdMs").equals(older.get("lagSpikeThresholdMs"));
         return new ReportComparison(
-            reports.get(0),
-            reports.get(1),
-            number(newer, "averageMspt"),
-            number(older, "averageMspt"),
-            number(newer, "maxMspt"),
-            number(older, "maxMspt"),
-            integer(newer, "ticksAboveThreshold"),
-            integer(older, "ticksAboveThreshold"),
-            number(newer, "profiledCreateTimeMs"),
-            number(older, "profiledCreateTimeMs"),
-            topHotspot(newer),
-            topHotspotMsPerTick(newer)
+            newerPath, olderPath,
+            number(newer, "averageMspt"), number(older, "averageMspt"),
+            number(newer, "maxMspt"), number(older, "maxMspt"),
+            integer(newer, "ticksAboveThreshold"), integer(older, "ticksAboveThreshold"),
+            newerProfiledMs, olderProfiledMs,
+            topHotspot(newer), topHotspotMsPerTick(newer),
+            comparableTimings, comparableSpikes,
+            newerTicks == 0 ? 0.0D : newerProfiledMs / newerTicks,
+            olderTicks == 0 ? 0.0D : olderProfiledMs / olderTicks
         );
     }
 
@@ -149,16 +174,17 @@ public final class ReportWriter {
         List<ProfiledSection> sampledSections = methodEntries.stream()
             .map(Map.Entry::getKey)
             .toList();
-        List<Map.Entry<ResourceKey<Level>, Integer>> dimensionEntries = new ArrayList<>(monitor.getActiveByDimension().entrySet());
-        List<PackageEntityMonitor.ChunkPackageCount> topChunks = monitor.collectTopChunks(server, TOP_CHUNK_LIMIT);
-        PackageEntityMonitor.PackageDiagnostics packageDiagnostics = monitor.collectDiagnostics(server, TOP_CHUNK_LIMIT);
+        PackageEntityMonitor.PackageScan packageScan = monitor.collectReportSnapshot(server, TOP_CHUNK_LIMIT);
+        var dimensionEntries = List.copyOf(packageScan.activeByDimension().entrySet());
+        var topChunks = packageScan.topChunks();
+        var packageDiagnostics = packageScan.diagnostics();
         OptimizationStats.Snapshot optimizationStats = session.optimizationStatsDelta();
         List<String> alerts = new ArrayList<>();
 
-        if (monitor.getActiveTotal() >= CAOServerConfig.PACKAGE_ENTITY_WARNING_THRESHOLD.get()) {
+        if (packageDiagnostics.active() >= CAOServerConfig.PACKAGE_ENTITY_WARNING_THRESHOLD.get()) {
             alerts.add("Active packages exceeded the configured warning threshold.");
         }
-        if (session.maxMspt() >= CAOServerConfig.LAG_SPIKE_THRESHOLD_MS.get()) {
+        if (session.maxMspt() >= session.thresholdMs()) {
             alerts.add("MSPT spikes exceeded the configured profiler threshold.");
         }
         if (methodEntries.isEmpty()) {
@@ -182,7 +208,7 @@ public final class ReportWriter {
             .sorted(Comparator.comparingDouble(FamilySummary::totalMillis).reversed())
             .toList();
 
-        Debrief debrief = buildDebrief(session, methodEntries, totalProfiledMs, monitor);
+        Debrief debrief = buildDebrief(session, methodEntries, totalProfiledMs, packageDiagnostics.active());
         String logoDataUri = loadLogoDataUri();
 
         return new ReportData(
@@ -193,7 +219,7 @@ public final class ReportWriter {
             dimensionEntries,
             topChunks,
             alerts,
-            monitor.getActiveTotal(),
+            packageDiagnostics.active(),
             session.peakPackages(),
             session.spawnedPackages(monitor),
             packageDiagnostics,
@@ -210,7 +236,7 @@ public final class ReportWriter {
         CreateProfilerManager.ProfileSession session,
         List<Map.Entry<ProfiledSection, CreateProfilerManager.MethodStats>> methodEntries,
         double totalProfiledMs,
-        PackageEntityMonitor monitor
+        int activePackages
     ) {
         List<String> recommendations = new ArrayList<>();
         if (methodEntries.isEmpty()) {
@@ -229,11 +255,11 @@ public final class ReportWriter {
 
         String headline;
         String summary;
-        if (session.ticksAboveThreshold() == 0 && session.maxMspt() < CAOServerConfig.LAG_SPIKE_THRESHOLD_MS.get() && topMsPerTick < 0.250D && monitor.getActiveTotal() == 0) {
+        if (session.ticksAboveThreshold() == 0 && session.maxMspt() < session.thresholdMs() && topMsPerTick < 0.250D && activePackages == 0) {
             headline = "No significant Create-side lag was detected in this sample.";
             summary = topSection.label() + " was the most visible sampled hotspot, but it stayed minor at "
                 + formatDecimal(topMsPerTick) + " ms/tick (" + formatDecimal(topShare) + "% of sampled Create time).";
-        } else if (session.ticksAboveThreshold() > 0 || session.maxMspt() >= CAOServerConfig.LAG_SPIKE_THRESHOLD_MS.get()) {
+        } else if (session.ticksAboveThreshold() > 0 || session.maxMspt() >= session.thresholdMs()) {
             headline = "Create activity deserves a closer look in this sample.";
             summary = topSection.label() + " was the heaviest sampled hotspot at "
                 + formatDecimal(topMsPerTick) + " ms/tick. Correlate this with Spark or gameplay timing to confirm whether it matches the visible lag spikes.";
@@ -245,10 +271,10 @@ public final class ReportWriter {
 
         recommendations.add("Primary hotspot: " + topSection.label() + " [" + topSection.displayName() + "].");
         recommendations.add(recommendationForFamily(topSection.family()));
-        if (monitor.getActiveTotal() > 0) {
-            recommendations.add("PackageEntity count at export: " + monitor.getActiveTotal() + " active, peak " + monitor.getPeakActiveTotal() + ".");
+        if (activePackages > 0) {
+            recommendations.add("PackageEntity count at export: " + activePackages + " active, peak " + session.peakPackages() + ".");
         }
-        if (session.maxMspt() >= CAOServerConfig.LAG_SPIKE_THRESHOLD_MS.get()) {
+        if (session.maxMspt() >= session.thresholdMs()) {
             recommendations.add("A spike crossed the configured threshold, so compare this export with a Spark sample recorded during the same event.");
         }
 
@@ -264,6 +290,9 @@ public final class ReportWriter {
             case "Deployers" -> "Inspect belt-fed deployer arrays for full hands, blocked outputs, or filters causing repeated insertion attempts.";
             case "Packages" -> "Inspect package factories and routing lines for bursts of active PackageEntity instances or entity-heavy handoff loops.";
             case "Logistics" -> "Inspect chain conveyors, package routing, and logistics handoff paths for dense or constantly changing traffic.";
+            case "Basins" -> "Inspect filtered outputs, changing inputs, heat and blocked simulated outputs.";
+            case "Mechanical Crafters" -> "Inspect large crafting grids and recipe selection overhead.";
+            case "Contraptions" -> "Inspect actor counts and collision load around moving contraptions.";
             case "Trains" -> "Inspect large rail graphs, frequent train state changes, and repeated route or sync churn around stations and track edits.";
             case "Core Machines" -> "Inspect clusters of active Create machines to find the specific machine family doing the most repeated block entity work.";
             case "Equipment" -> "This hotspot is usually minor. Treat it as background noise unless huge numbers of affected entities are involved.";
@@ -292,8 +321,9 @@ public final class ReportWriter {
         builder.append("- Tick Samples: ").append(session.tickSamples()).append(System.lineSeparator());
         builder.append("- Average MSPT: ").append(formatDecimal(session.averageMspt())).append(System.lineSeparator());
         builder.append("- Maximum MSPT: ").append(formatDecimal(session.maxMspt())).append(System.lineSeparator());
-        builder.append("- Ticks Above ").append(CAOServerConfig.LAG_SPIKE_THRESHOLD_MS.get()).append(" ms: ").append(session.ticksAboveThreshold()).append(System.lineSeparator());
-        builder.append("- Profiled Create Time: ").append(formatDecimal(reportData.totalProfiledMs())).append(" ms").append(System.lineSeparator());
+        builder.append("- Ticks Above ").append(session.thresholdMs()).append(" ms: ").append(session.ticksAboveThreshold()).append(System.lineSeparator());
+        builder.append("- Profiled Create Self Time: ").append(formatDecimal(reportData.totalProfiledMs())).append(" ms").append(System.lineSeparator());
+        builder.append("- Slowest Tick: ").append(worstTickSummary(session, reportData.methodEntries())).append(System.lineSeparator());
         builder.append(System.lineSeparator());
 
         builder.append("Session Optimization Events").append(System.lineSeparator());
@@ -431,8 +461,12 @@ public final class ReportWriter {
         root.addProperty("averageMspt", session.averageMspt());
         root.addProperty("maxMspt", session.maxMspt());
         root.addProperty("ticksAboveThreshold", session.ticksAboveThreshold());
-        root.addProperty("lagSpikeThresholdMs", CAOServerConfig.LAG_SPIKE_THRESHOLD_MS.get());
+        root.addProperty("lagSpikeThresholdMs", session.thresholdMs());
+        root.addProperty("timingModel", TIMING_MODEL);
         root.addProperty("profiledCreateTimeMs", reportData.totalProfiledMs());
+        if (session.tickSamples() > 0) {
+            root.addProperty("worstTick", session.maxMsptTick());
+        }
         root.addProperty("activePackages", reportData.activePackages());
         root.addProperty("peakPackages", reportData.peakPackages());
         root.addProperty("spawnedPackages", reportData.spawnedPackages());
@@ -446,6 +480,9 @@ public final class ReportWriter {
             hotspot.addProperty("method", section.displayName());
             hotspot.addProperty("family", section.family());
             hotspot.addProperty("totalMs", stats.totalMillis());
+            hotspot.addProperty("inclusiveMs", stats.inclusiveMillis());
+            hotspot.addProperty("spikeSelfMs", stats.spikeSelfMillis());
+            hotspot.addProperty("worstTickSelfMs", stats.worstTickSelfMillis());
             hotspot.addProperty("msPerTick", millisPerTick(session, stats));
             hotspot.addProperty("calls", stats.calls());
             hotspot.addProperty("callsPerTick", callsPerTick(session, stats));
@@ -612,7 +649,7 @@ public final class ReportWriter {
             .append("<a href=\"").append(escapeHtml(reportData.textFileName())).append("\" title=\"Open the debrief text export\">Open TXT Debrief</a>")
             .append("<a class=\"alt\" href=\"./\" title=\"Open the folder containing this report\">Open Report Folder</a>")
             .append("<a class=\"alt\" href=\"#\" onclick=\"navigator.clipboard.writeText('")
-            .append(escapeJs(reportData.reportFolderPath()))
+            .append(escapeHtml(escapeJs(reportData.reportFolderPath())))
             .append("');return false;\" title=\"Copy the report folder path\">Copy Folder Path</a>")
             .append("</div>")
             .append("</div>")
@@ -632,10 +669,11 @@ public final class ReportWriter {
         builder.append("<section class=\"grid\">");
         appendSummaryCard(builder, "Average MSPT", formatDecimal(session.averageMspt()));
         appendSummaryCard(builder, "Maximum MSPT", formatDecimal(session.maxMspt()));
-        appendSummaryCard(builder, "Ticks Above " + CAOServerConfig.LAG_SPIKE_THRESHOLD_MS.get() + " ms", Long.toString(session.ticksAboveThreshold()));
+        appendSummaryCard(builder, "Ticks Above " + session.thresholdMs() + " ms", Long.toString(session.ticksAboveThreshold()));
         appendSummaryCard(builder, "Active Packages", Integer.toString(reportData.activePackages()));
         appendSummaryCard(builder, "Peak Packages", Integer.toString(reportData.peakPackages()));
-        appendSummaryCard(builder, "Profiled Create Time", formatDecimal(reportData.totalProfiledMs()) + " ms");
+        appendSummaryCard(builder, "Profiled Create Self Time", formatDecimal(reportData.totalProfiledMs()) + " ms");
+        appendSmallCard(builder, "Slowest Tick", worstTickSummary(session, reportData.methodEntries()));
         appendSummaryCard(builder, "Optimization Events", Long.toString(reportData.optimizationStats().totalFastRejects()));
         appendSummaryCard(builder, "Avoided Copies", Long.toString(reportData.optimizationStats().estimatedAvoidedStackCopies()));
         builder.append("</section>");
@@ -861,6 +899,20 @@ public final class ReportWriter {
             .append("</div>");
     }
 
+    private static String worstTickSummary(CreateProfilerManager.ProfileSession session,
+                                           List<Map.Entry<ProfiledSection, CreateProfilerManager.MethodStats>> entries) {
+        if (session.tickSamples() == 0) {
+            return "No tick samples";
+        }
+        String prefix = "#" + session.maxMsptTick() + " · " + formatDecimal(session.maxMspt()) + " ms";
+        var top = entries.stream().max(Comparator.comparingDouble(entry -> entry.getValue().worstTickSelfMillis()));
+        if (top.isEmpty() || top.get().getValue().worstTickSelfMillis() <= 0.0D) {
+            return prefix + " · no targeted method recorded";
+        }
+        var entry = top.get();
+        return prefix + " · " + entry.getKey().label() + " (" + formatDecimal(entry.getValue().worstTickSelfMillis()) + " ms self)";
+    }
+
     private static double millisPerTick(CreateProfilerManager.ProfileSession session, CreateProfilerManager.MethodStats methodStats) {
         return session.tickSamples() == 0 ? 0.0D : methodStats.totalMillis() / session.tickSamples();
     }
@@ -922,7 +974,11 @@ public final class ReportWriter {
         double newerProfiledCreateMs,
         double olderProfiledCreateMs,
         String newerTopHotspot,
-        double newerTopHotspotMsPerTick
+        double newerTopHotspotMsPerTick,
+        boolean comparableTimings,
+        boolean comparableSpikes,
+        double newerProfiledMsPerTick,
+        double olderProfiledMsPerTick
     ) {
     }
 
