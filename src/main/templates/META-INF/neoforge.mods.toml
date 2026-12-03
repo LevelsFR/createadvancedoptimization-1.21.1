@@ -9,11 +9,11 @@ displayName="${mod_name}"
 authors="${mod_authors}"
 logoFile="createadvancedoptimization-logo.png"
 description='''
-A server-side optimization and stability mod for Create on NeoForge.
+A server-focused optimization and diagnostics mod for Create on NeoForge.
 
-Reduces Create-related TPS drops and lag spikes from large factories, processing chains, logistics, packages, trains, and contraptions.
+Avoids redundant work in belts, funnels, deployers, spout recipe lookups, and Diving Boots checks.
 
-Designed to preserve normal Create gameplay while reducing unnecessary server work and improving performance in large modpacks.
+Profiles machine ticks, package traffic, trains, and contraptions with TXT, HTML, and JSON exports.
 '''
 
 [[mixins]]

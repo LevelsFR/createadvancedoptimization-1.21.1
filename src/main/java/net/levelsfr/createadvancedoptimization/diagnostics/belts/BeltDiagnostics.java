@@ -2,13 +2,12 @@ package net.levelsfr.createadvancedoptimization.diagnostics.belts;
 
 import com.simibubi.create.content.kinetics.belt.BeltBlockEntity;
 import com.simibubi.create.content.kinetics.belt.transport.BeltInventory;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import net.levelsfr.createadvancedoptimization.mixin.accessor.BeltBlockEntityAccessor;
 import net.levelsfr.createadvancedoptimization.mixin.accessor.ChunkMapAccessor;
-import net.levelsfr.createadvancedoptimization.mixin.accessor.KineticBlockEntityAccessor;
 import net.levelsfr.createadvancedoptimization.util.SignatureUtil;
+import net.levelsfr.createadvancedoptimization.util.TopResults;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ChunkHolder;
@@ -17,6 +16,13 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.chunk.LevelChunk;
 
 public final class BeltDiagnostics {
+
+    private static final Comparator<ControllerSnapshot> BUSIEST_FIRST = Comparator
+        .comparingInt(ControllerSnapshot::transportedStacks).reversed()
+        .thenComparing(Comparator.comparingInt(ControllerSnapshot::entityPassengers).reversed())
+        .thenComparing(Comparator.comparingInt(ControllerSnapshot::length).reversed())
+        .thenComparing(ControllerSnapshot::dimension)
+        .thenComparing(ControllerSnapshot::position);
 
     private BeltDiagnostics() {
     }
@@ -28,9 +34,10 @@ public final class BeltDiagnostics {
         int itemCarryingControllers = 0;
         int transportedStacks = 0;
         int entityPassengers = 0;
-        List<ControllerSnapshot> controllerSnapshots = new ArrayList<>();
+        TopResults<ControllerSnapshot> controllerSnapshots = new TopResults<>(limit, BUSIEST_FIRST);
 
         for (ServerLevel level : server.getAllLevels()) {
+            String dimension = SignatureUtil.dimensionId(level.dimension());
             Iterable<ChunkHolder> holders = ((ChunkMapAccessor) (Object) level.getChunkSource().chunkMap).cao$getVisibleChunks();
             for (ChunkHolder holder : holders) {
                 LevelChunk chunk = holder.getTickingChunk();
@@ -45,12 +52,12 @@ public final class BeltDiagnostics {
 
                     loadedSegments++;
                     BeltBlockEntityAccessor beltAccessor = (BeltBlockEntityAccessor) (Object) belt;
-                    if (!beltAccessor.cao$isController()) {
+                    if (!belt.isController()) {
                         continue;
                     }
 
                     controllers++;
-                    float speed = ((KineticBlockEntityAccessor) (Object) belt).cao$getSpeedDirect();
+                    float speed = belt.getSpeed();
                     boolean moving = speed != 0.0F;
                     if (moving) {
                         movingControllers++;
@@ -66,7 +73,7 @@ public final class BeltDiagnostics {
                     entityPassengers += passengers;
 
                     controllerSnapshots.add(new ControllerSnapshot(
-                        SignatureUtil.dimensionId(level.dimension()),
+                        dimension,
                         blockEntity.getBlockPos().immutable(),
                         belt.beltLength,
                         speed,
@@ -77,12 +84,6 @@ public final class BeltDiagnostics {
             }
         }
 
-        controllerSnapshots.sort(Comparator
-            .comparingInt(ControllerSnapshot::transportedStacks).reversed()
-            .thenComparing(Comparator.comparingInt(ControllerSnapshot::entityPassengers).reversed())
-            .thenComparing(Comparator.comparingInt(ControllerSnapshot::length).reversed()));
-        List<ControllerSnapshot> topControllers = List.copyOf(controllerSnapshots.subList(0, Math.min(limit, controllerSnapshots.size())));
-
         return new Snapshot(
             loadedSegments,
             controllers,
@@ -90,7 +91,7 @@ public final class BeltDiagnostics {
             itemCarryingControllers,
             transportedStacks,
             entityPassengers,
-            topControllers
+            controllerSnapshots.sorted()
         );
     }
 

@@ -1,20 +1,23 @@
 package net.levelsfr.createadvancedoptimization.optimization.spout;
 
 import com.simibubi.create.AllRecipeTypes;
+import com.simibubi.create.content.fluids.spout.FillingBySpout;
 import com.simibubi.create.content.fluids.transfer.FillingRecipe;
 import com.simibubi.create.content.fluids.transfer.GenericItemFilling;
-import com.simibubi.create.content.fluids.spout.FillingBySpout;
 import com.simibubi.create.content.processing.sequenced.SequencedAssemblyRecipe;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import net.levelsfr.createadvancedoptimization.config.CAOServerConfig;
 import net.levelsfr.createadvancedoptimization.diagnostics.OptimizationStats;
 import net.levelsfr.createadvancedoptimization.diagnostics.profiler.CreateProfilerManager;
 import net.levelsfr.createadvancedoptimization.diagnostics.profiler.ProfiledSection;
-import net.levelsfr.createadvancedoptimization.util.SignatureUtil;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.RecipeManager;
 import net.minecraft.world.item.crafting.SingleRecipeInput;
 import net.minecraft.world.level.Level;
 import net.neoforged.neoforge.fluids.FluidStack;
@@ -22,121 +25,126 @@ import net.neoforged.neoforge.fluids.crafting.SizedFluidIngredient;
 
 public final class SpoutRecipeLookupOptimizer {
 
-    private static final int NO_OFFICIAL_REQUIRED_AMOUNT = Integer.MIN_VALUE;
+    private static volatile RecipeContext recipeContext;
 
     private SpoutRecipeLookupOptimizer() {
     }
 
     public static boolean canItemBeFilled(Object spout, Level level, ItemStack stack) {
-        if (!isCacheEnabled()) {
-            return originalCanItemBeFilled(level, stack);
-        }
-
-        OptimizationStats.recordSpoutLookup();
-        Map<SpoutRecipeLookupKey, SpoutRecipeLookupResult> cache = ((SpoutRecipeCacheHolder) spout).cao$getSpoutRecipeCache();
-        SpoutRecipeLookupKey key = new SpoutRecipeLookupKey(level.dimension(), stack, null, SignatureUtil.recipeEpoch(level));
-
-        SpoutRecipeLookupResult cached = cache.get(key);
-        if (cached != null) {
-            OptimizationStats.recordSpoutHit();
-            if (!cached.officialFillable()) {
-                OptimizationStats.recordSpoutNegativeResult();
+        int scope = CreateProfilerManager.begin(ProfiledSection.FILLING_CAN_ITEM_BE_FILLED);
+        try {
+            RecipeContext context = contextFor(level, stack);
+            if (context == null || !context.cacheable()) {
+                return FillingBySpout.canItemBeFilled(level, stack);
             }
-            return cached.officialFillable() || GenericItemFilling.canItemBeFilled(level, stack);
-        }
 
-        OptimizationStats.recordSpoutMiss();
-        boolean officialFillable = lookupOfficialCanFill(level, stack);
-        if (!officialFillable) {
-            OptimizationStats.recordSpoutNegativeResult();
+            SingleRecipeInput input = new SingleRecipeInput(stack);
+            // This lookup installs the assembly recipe's next-result supplier.
+            return SequencedAssemblyRecipe.getRecipe(level, input, AllRecipeTypes.FILLING.getType(), FillingRecipe.class).isPresent()
+                || lookup(spout, level, input, context).firstMatch() != null
+                || GenericItemFilling.canItemBeFilled(level, stack);
+        } finally {
+            CreateProfilerManager.end(ProfiledSection.FILLING_CAN_ITEM_BE_FILLED, scope);
         }
-        cache.put(key, new SpoutRecipeLookupResult(officialFillable, null));
-        return officialFillable || GenericItemFilling.canItemBeFilled(level, stack);
     }
 
     public static int getRequiredAmountForItem(Object spout, Level level, ItemStack stack, FluidStack fluidStack) {
-        if (!isCacheEnabled()) {
-            return originalGetRequiredAmount(level, stack, fluidStack);
-        }
-
-        OptimizationStats.recordSpoutLookup();
-        Map<SpoutRecipeLookupKey, SpoutRecipeLookupResult> cache = ((SpoutRecipeCacheHolder) spout).cao$getSpoutRecipeCache();
-        SpoutRecipeLookupKey key = new SpoutRecipeLookupKey(level.dimension(), stack, fluidStack, SignatureUtil.recipeEpoch(level));
-
-        SpoutRecipeLookupResult cached = cache.get(key);
-        if (cached != null && cached.officialRequiredAmount() != null) {
-            OptimizationStats.recordSpoutHit();
-            if (cached.officialRequiredAmount() == NO_OFFICIAL_REQUIRED_AMOUNT) {
-                OptimizationStats.recordSpoutNegativeResult();
-                return GenericItemFilling.getRequiredAmountForItem(level, stack, fluidStack);
+        int scope = CreateProfilerManager.begin(ProfiledSection.FILLING_GET_REQUIRED_AMOUNT);
+        try {
+            RecipeContext context = contextFor(level, stack);
+            if (context == null || !context.cacheable()) {
+                return FillingBySpout.getRequiredAmountForItem(level, stack, fluidStack);
             }
-            return cached.officialRequiredAmount();
+
+            SingleRecipeInput input = new SingleRecipeInput(stack);
+            Optional<RecipeHolder<FillingRecipe>> assembly = SequencedAssemblyRecipe.getRecipe(
+                level, input, AllRecipeTypes.FILLING.getType(), FillingRecipe.class,
+                recipe -> recipe.value().matches(input, level) && recipe.value().getRequiredFluid().test(fluidStack));
+            if (assembly.isPresent()) {
+                SizedFluidIngredient required = assembly.get().value().getRequiredFluid();
+                if (required.ingredient().test(fluidStack)) {
+                    return required.amount();
+                }
+            }
+
+            SpoutRecipeLookupResult match = lookup(spout, level, input, context);
+            if (match.multipleMatches()) {
+                for (RecipeHolder<Recipe<SingleRecipeInput>> holder : context.manager().getRecipesFor(AllRecipeTypes.FILLING.getType(), input, level)) {
+                    SizedFluidIngredient required = ((FillingRecipe) holder.value()).getRequiredFluid();
+                    if (required.ingredient().test(fluidStack)) {
+                        return required.amount();
+                    }
+                }
+            } else if (match.firstMatch() != null) {
+                SizedFluidIngredient required = match.firstMatch().getRequiredFluid();
+                if (required.ingredient().test(fluidStack)) {
+                    return required.amount();
+                }
+            }
+            return GenericItemFilling.getRequiredAmountForItem(level, stack, fluidStack);
+        } finally {
+            CreateProfilerManager.end(ProfiledSection.FILLING_GET_REQUIRED_AMOUNT, scope);
+        }
+    }
+
+    public static void invalidate() {
+        recipeContext = null;
+    }
+
+    private static RecipeContext contextFor(Level level, ItemStack stack) {
+        if (!(level instanceof ServerLevel serverLevel) || !serverLevel.getServer().isSameThread()
+            || !CAOServerConfig.spoutRecipeCacheEnabled() || stack.isEmpty()) {
+            return null;
         }
 
-        OptimizationStats.recordSpoutMiss();
-        Integer officialAmount = lookupOfficialRequiredAmount(level, stack, fluidStack);
-        if (officialAmount == null) {
+        RecipeManager manager = level.getRecipeManager();
+        RecipeContext context = recipeContext;
+        if (context == null || context.manager() != manager) {
+            List<RecipeHolder<Recipe<SingleRecipeInput>>> recipes = manager.getAllRecipesFor(AllRecipeTypes.FILLING.getType());
+            boolean cacheable = recipes.stream().allMatch(holder -> {
+                Recipe<?> recipe = holder.value();
+                return recipe.getClass() == FillingRecipe.class && !recipe.getIngredients().isEmpty()
+                    && !recipe.getIngredients().getFirst().isCustom();
+            });
+            context = new RecipeContext(manager, recipes, cacheable);
+            recipeContext = context;
+        }
+        return context;
+    }
+
+    private static SpoutRecipeLookupResult lookup(Object spout, Level level, SingleRecipeInput input, RecipeContext context) {
+        Map<Item, SpoutRecipeLookupResult> cache = ((SpoutRecipeCacheHolder) spout).cao$getSpoutRecipeCache(context);
+        Item item = input.item().getItem();
+        OptimizationStats.recordSpoutLookup();
+        SpoutRecipeLookupResult match = cache.get(item);
+        if (match == null) {
+            OptimizationStats.recordSpoutMiss();
+            match = findRegularMatches(level, input, context.recipes());
+            cache.put(item, match);
+        } else {
+            OptimizationStats.recordSpoutHit();
+        }
+        if (match.firstMatch() == null) {
             OptimizationStats.recordSpoutNegativeResult();
         }
-        cache.put(key, new SpoutRecipeLookupResult(officialAmount != null, officialAmount == null ? NO_OFFICIAL_REQUIRED_AMOUNT : officialAmount));
-        return officialAmount != null ? officialAmount : GenericItemFilling.getRequiredAmountForItem(level, stack, fluidStack);
+        return match;
     }
 
-    private static boolean isCacheEnabled() {
-        return CAOServerConfig.GENERAL_ENABLED.get() && CAOServerConfig.SPOUT_RECIPE_CACHE_ENABLED.get();
-    }
-
-    private static boolean originalCanItemBeFilled(Level level, ItemStack stack) {
-        return FillingBySpout.canItemBeFilled(level, stack);
-    }
-
-    private static int originalGetRequiredAmount(Level level, ItemStack stack, FluidStack fluidStack) {
-        return FillingBySpout.getRequiredAmountForItem(level, stack, fluidStack);
-    }
-
-    private static boolean lookupOfficialCanFill(Level level, ItemStack stack) {
-        long start = CreateProfilerManager.begin(ProfiledSection.FILLING_CAN_ITEM_BE_FILLED);
-        try {
-            SingleRecipeInput input = new SingleRecipeInput(stack);
-            Optional<RecipeHolder<FillingRecipe>> sequenced = SequencedAssemblyRecipe.getRecipe(level, input, AllRecipeTypes.FILLING.getType(), FillingRecipe.class);
-            if (sequenced.isPresent()) {
-                return true;
-            }
-            return AllRecipeTypes.FILLING.find(input, level).isPresent();
-        } finally {
-            CreateProfilerManager.end(ProfiledSection.FILLING_CAN_ITEM_BE_FILLED, start);
-        }
-    }
-
-    private static Integer lookupOfficialRequiredAmount(Level level, ItemStack stack, FluidStack fluidStack) {
-        long start = CreateProfilerManager.begin(ProfiledSection.FILLING_GET_REQUIRED_AMOUNT);
-        try {
-            SingleRecipeInput input = new SingleRecipeInput(stack);
-            Optional<RecipeHolder<FillingRecipe>> sequenced = SequencedAssemblyRecipe.getRecipe(
-                level,
-                input,
-                AllRecipeTypes.FILLING.getType(),
-                FillingRecipe.class,
-                recipe -> recipe.value().matches(input, level) && recipe.value().getRequiredFluid().test(fluidStack)
-            );
-            if (sequenced.isPresent()) {
-                SizedFluidIngredient ingredient = sequenced.get().value().getRequiredFluid();
-                if (ingredient.ingredient().test(fluidStack)) {
-                    return ingredient.amount();
+    private static SpoutRecipeLookupResult findRegularMatches(Level level, SingleRecipeInput input,
+                                                               List<RecipeHolder<Recipe<SingleRecipeInput>>> recipes) {
+        FillingRecipe first = null;
+        for (RecipeHolder<Recipe<SingleRecipeInput>> holder : recipes) {
+            FillingRecipe recipe = (FillingRecipe) holder.value();
+            if (recipe.matches(input, level)) {
+                if (first != null) {
+                    return new SpoutRecipeLookupResult(first, true);
                 }
+                first = recipe;
             }
-
-            for (RecipeHolder<Recipe<SingleRecipeInput>> recipeHolder : level.getRecipeManager().getRecipesFor(AllRecipeTypes.FILLING.getType(), input, level)) {
-                FillingRecipe fillingRecipe = (FillingRecipe) recipeHolder.value();
-                SizedFluidIngredient requiredFluid = fillingRecipe.getRequiredFluid();
-                if (requiredFluid.ingredient().test(fluidStack)) {
-                    return requiredFluid.amount();
-                }
-            }
-
-            return null;
-        } finally {
-            CreateProfilerManager.end(ProfiledSection.FILLING_GET_REQUIRED_AMOUNT, start);
         }
+        return new SpoutRecipeLookupResult(first, false);
+    }
+
+    private record RecipeContext(RecipeManager manager, List<RecipeHolder<Recipe<SingleRecipeInput>>> recipes, boolean cacheable) {
     }
 }

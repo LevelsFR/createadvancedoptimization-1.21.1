@@ -1,26 +1,111 @@
-# Changelog
+# Create: Advanced Optimization v1.7
 
-## 1.6.0
+## New
 
-### Performance
-- Avoid creating NeoForge persistent-data tags for living entities that do not wear Create Diving Boots and have no existing persistent data.
-- Preserve removal of stale `HeavyBoots` markers from entities that already have persistent data.
+* Added profiler sections for **Basin recipe selection**, **Mechanical Crafter recipe lookup**, train movement, and contraption collisions.
+* Added package age and busiest-chunk snapshots to exported diagnostics, collected in one pass.
 
-### Project health
-- Resolve the pinned Create 6.0.10 dependency from Modrinth Maven by default, removing the maintainer-specific Windows JAR path from CI builds.
-- Update GitHub Actions to Node 24-compatible release versions.
-- Align the README's source-code license statement with the repository's MPL-2.0 license and reserved branding notice.
+## Changes
 
-## 1.6.0-fr
+### Performance improvements
 
-### Performances
-- Évite de créer des données persistantes vides pour les entités vivantes qui ne portent pas les bottes de plongée Create et n'ont encore aucune donnée persistante.
-- Continue de supprimer les marqueurs `HeavyBoots` périmés lorsque l'entité possède déjà des données persistantes.
+* **Mechanical Crafters** prefilter only standard `ShapedRecipe` candidates by the current grid dimensions. Vanilla matching still decides the result; addon subclasses, shapeless and special recipes retain native evaluation and ordering. The candidate lists are tied to the active recipe catalogue and rebuilt when it changes. No recipe results are memoized.
+* Replaced the Basin and Mechanical Crafter result memoization, and the Spout result cache, with live recipe checks and a bounded per-spout cache of standard Spout filling candidates by item. Sequenced assembly, fluid predicates, custom ingredients and capability-based behavior are checked live through Create's normal logic.
+* **Belts** skip empty transported-item traversal only after Create has applied pending insertions and direction changes. Active server belt segments reuse their block entity's current state instead of repeating an equivalent world lookup; empty passenger cleanup is also skipped when there is no passenger to remove.
+* **Belt funnels** avoid a redundant stack copy when an exact oversized insertion is already known to be blocked.
+* **Deployers** avoid redundant stack-copy work only when the hand has exactly zero remaining capacity. Oversized stacks continue through Create's native insertion path.
+* **Diving Boots** avoid creating persistent data for entities that have none while preserving Create's marker cleanup when data exists.
+* Basin and Mechanical Crafter checks now run against live inputs, filters, output capacity and addon recipes instead of reusing memoized results.
 
-### Maintenance
-- La dépendance Create 6.0.10 est résolue depuis Modrinth Maven, sans chemin de JAR local propre au poste du mainteneur.
-- Mise à jour des actions GitHub vers les versions compatibles avec Node 24.
-- Correction de la présentation de la licence du code source : MPL-2.0; la marque et les éléments graphiques restent réservés.
+### Profiler and diagnostics
+
+* Reports separate hotspot **self time** from inclusive time and identify the largest measured contributor on the slowest tick.
+* Session comparisons use two completed sessions and per-tick values; incompatible sample counts or thresholds are reported instead of producing misleading lag-spike comparisons.
+* Package totals, ages and busiest chunks are collected together for reports. Belt scans remain on-demand and do not create empty inventories.
+
+### Compatibility
+
+* Targets Minecraft `1.21.1`, NeoForge `21.1.233` or later, Java `21`, and Create `6.0.10` exactly. The release metadata keeps the existing required dependency constraints.
+
+### Synthetic benchmark results
+
+The final dedicated-server synthetic campaign measured these median server tick times with the CAO profiler disabled:
+
+| Workload | Create without CAO | CAO 1.7 | Median reduction |
+| --- | ---: | ---: | ---: |
+| Repetitive | 2.305 ms | 1.058 ms | 54.1% |
+| Mixed | 6.049 ms | 3.254 ms | 46.2% |
+| Logistics | 1.063 ms | 0.505 ms | 52.5% |
+
+These are controlled synthetic workloads, not measurements of production TPS, a real factory's throughput, or FPS. The repetitive and mixed workloads are slower on 1.7 than on 1.6 because 1.7 restores native recipe behavior that the older result caches could change. With the profiler active, the observed median tick-time differences were +0.383 ms, +1.512 ms and +0.246 ms for the three workloads; fixed run order and synthetic load mean these differences are not an exact causal estimate. See [the final QA report](docs/qa-execution-2026-12-03.md) for the full protocol, percentiles and limitations.
+
+## Fixes
+
+* Fixed stale recipe results after same-tick changes to Basin filters or output capacity, and after Mechanical Crafter addon recipes change their result or conditions.
+* Fixed Spout lookups to reevaluate sequenced assembly, custom ingredients and fluid requirements while retaining candidate filtering for standard recipes.
+* Fixed Deployers to preserve native handling of an item stack that already exceeds its normal limit.
+* Fixed configuration reload handling and kept package counts stable when exporting a completed profile again.
+
+# Create: Advanced Optimization v1.7 (FR)
+
+## Nouveautés
+
+* Ajout de sections de profilage pour la **sélection des recettes des Basins**, les **recherches des Mechanical Crafters**, le déplacement des trains et les collisions des contraptions.
+* Ajout aux diagnostics exportés de l'âge des colis et des chunks les plus chargés, recueillis en un seul passage.
+
+## Changements
+
+### Optimisations des performances
+
+* Les **Mechanical Crafters** présélectionnent uniquement les recettes `ShapedRecipe` standard selon les dimensions de la grille. Create conserve l'évaluation finale et l'ordre des résultats; les sous-classes d'addons, recettes shapeless et recettes spéciales gardent leur évaluation native. Les listes sont liées au catalogue actif et reconstruites lorsqu'il change. Aucun résultat de recette n'est mémorisé.
+* La mémorisation des résultats Basin et Mechanical Crafter ainsi que le cache de résultats Spout sont remplacés par des vérifications en direct et un cache borné, par item et par spout, des candidats de remplissage standard. Les assemblages séquencés, prédicats de fluide, ingrédients personnalisés et comportements liés aux capacités sont réévalués par les chemins habituels de Create.
+* Les **belts** évitent le parcours d'un inventaire d'items vide après que Create a traité les insertions en attente et les changements de sens. Les segments actifs réutilisent l'état actuel de leur block entity au lieu de refaire un accès équivalent au monde; le nettoyage des passagers est également sauté quand il n'y en a aucun.
+* Les **Belt Funnels** évitent une copie de pile redondante lorsqu'une insertion exacte surdimensionnée est déjà connue comme bloquée.
+* Les **Deployers** évitent les copies de piles redondantes uniquement lorsque la main n'a exactement plus de capacité. Une pile déjà surdimensionnée conserve le chemin natif de Create.
+* Les **Diving Boots** évitent de créer des données persistantes pour les entités qui n'en ont pas, tout en conservant le nettoyage des marqueurs de Create lorsque des données existent.
+* Les recherches de recettes Basin et Mechanical Crafter utilisent désormais les entrées, filtres, capacités de sortie et recettes d'addons courants au lieu de réutiliser un résultat mémorisé.
+
+### Profiler et diagnostics
+
+* Les rapports distinguent le **temps propre** des postes du temps inclusif et indiquent le principal contributeur mesuré sur le tick le plus lent.
+* Les comparaisons utilisent deux sessions terminées et des valeurs par tick; des nombres d'échantillons ou seuils incompatibles sont signalés au lieu de produire des comparaisons trompeuses des pics de lag.
+* Les totaux, âges et chunks les plus chargés des colis sont recueillis ensemble. Les scans de belts restent à la demande et ne créent pas d'inventaires vides.
+
+### Compatibilité
+
+* Cible Minecraft `1.21.1`, NeoForge `21.1.233` ou plus récent, Java `21` et exactement Create `6.0.10`. Les métadonnées conservent les contraintes de dépendances obligatoires.
+
+### Résultats de benchmarks synthétiques
+
+La campagne finale sur serveurs dédiés a mesuré les temps médians suivants avec le profiler CAO désactivé :
+
+| Charge | Create sans CAO | CAO 1.7 | Réduction médiane |
+| --- | ---: | ---: | ---: |
+| Répétitive | 2,305 ms | 1,058 ms | 54,1 % |
+| Mixte | 6,049 ms | 3,254 ms | 46,2 % |
+| Logistique | 1,063 ms | 0,505 ms | 52,5 % |
+
+Ces mesures viennent de charges synthétiques contrôlées; elles ne mesurent ni le TPS en production, ni le débit d'une usine réelle, ni les FPS. Les charges répétitive et mixte sont plus lentes en 1.7 qu'en 1.6, car la 1.7 rétablit des comportements natifs que les anciens caches de résultats pouvaient modifier. Profiler actif, les écarts médians observés étaient de +0,383 ms, +1,512 ms et +0,246 ms pour ces trois charges. L'ordre des exécutions étant fixe et la charge synthétique, ces écarts ne constituent pas une estimation causale exacte. Voir le [rapport QA final](docs/qa-execution-2026-12-03.md) pour le protocole, les percentiles et les limites.
+
+# Create: Advanced Optimization v1.6
+
+## Changes
+
+* Improved **Create Diving Boots data handling** to avoid creating empty persistent data for living entities that do not wear the boots, while continuing to remove stale `HeavyBoots` markers from entities with existing data.
+* Made **Create 6.0.10 dependency resolution reproducible** through Modrinth Maven, removing the maintainer-specific local JAR path from CI.
+* Updated **GitHub Actions** to Node 24-compatible releases.
+* Clarified the **MPL-2.0 source license** and reserved branding.
+
+# Create: Advanced Optimization v1.6 (FR)
+
+## Changes
+
+* Optimisé **les données des bottes de plongée Create** pour éviter de créer des données persistantes vides pour les entités vivantes qui ne portent pas les bottes, tout en continuant de supprimer les marqueurs `HeavyBoots` périmés des entités ayant déjà des données.
+* Rendu **la résolution de Create 6.0.10 reproductible** via Modrinth Maven, sans chemin de JAR local propre au poste du mainteneur dans la CI.
+* Mis à jour **GitHub Actions** vers des versions compatibles avec Node 24.
+* Clarifié **la licence MPL-2.0 du code source** et la réservation de la marque.
+
+## Previous releases
 
 ## 1.5.0
 

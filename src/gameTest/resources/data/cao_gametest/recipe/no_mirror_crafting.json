@@ -1,0 +1,10 @@
+{
+  "type": "create:mechanical_crafting",
+  "accept_mirrored": false,
+  "pattern": ["AB"],
+  "key": {
+    "A": {"item": "minecraft:brick"},
+    "B": {"item": "minecraft:slime_ball"}
+  },
+  "result": {"id": "minecraft:emerald"}
+}

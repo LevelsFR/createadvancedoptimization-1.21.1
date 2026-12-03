@@ -1,0 +1,35 @@
+{
+  "type": "create:sequenced_assembly",
+  "ingredient": {
+    "item": "minecraft:raw_gold"
+  },
+  "loops": 2,
+  "results": [
+    {
+      "id": "minecraft:gold_ingot"
+    }
+  ],
+  "sequence": [
+    {
+      "type": "create:filling",
+      "ingredients": [
+        {
+          "item": "minecraft:raw_gold"
+        },
+        {
+          "type": "neoforge:single",
+          "fluid": "minecraft:water",
+          "amount": 250
+        }
+      ],
+      "results": [
+        {
+          "id": "minecraft:raw_gold"
+        }
+      ]
+    }
+  ],
+  "transitional_item": {
+    "id": "minecraft:raw_gold"
+  }
+}
